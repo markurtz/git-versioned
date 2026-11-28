@@ -37,30 +37,30 @@ import difflib
 import fnmatch
 import re
 import string
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from gitversioned import git
+from gitversioned.compat import tomllib
 from gitversioned.config import Config, TargetConfig
 from gitversioned.editors import (
     json_span,
     json_spans,
+    read_exact,
     toml_span,
     toml_table_spans,
+    write_exact,
     yaml_span,
 )
 from gitversioned.errors import ConfigError
 from gitversioned.model import Standard
-from gitversioned.resolve import Resolved
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
+if TYPE_CHECKING:
+    from gitversioned.resolve import Resolved
 
 __all__ = [
     "Change",
@@ -463,9 +463,14 @@ def _candidates(config: Config, base: Path) -> list[Path]:
     else:
         files = [path for path in base.rglob("*") if path.is_file()]
     found: list[Path] = []
+    resolved_base = base.resolve()
     for path in files:
+        # Only files discovery recognises by name are worth resolving: a large
+        # repository lists far more files than it has manifests.
+        if path.name not in _NAMED and not _is_dockerfile(path.name):
+            continue
         try:
-            relative = path.resolve().relative_to(base.resolve())
+            relative = path.resolve().relative_to(resolved_base)
         except ValueError:
             continue
         if _SKIP_DIRS.intersection(relative.parts[:-1]):
@@ -494,17 +499,8 @@ def _search_scope(config: Config, package: str | None) -> tuple[Path, list[Path]
     """Return the folder to search and the folders to leave out."""
     root = config.root.resolve()
     if package is None:
-        return root, [
-            (root / item.path).resolve()
-            for item in config.packages.values()
-            if item.tag
-        ]
-    if package not in config.packages:
-        raise ConfigError(
-            f"unknown package {package!r}. Packages: "
-            f"{', '.join(config.packages) or 'none configured'}."
-        )
-    return (root / config.packages[package].path).resolve(), []
+        return root, config.own_tag_folders()
+    return (root / config.package(package).path).resolve(), []
 
 
 def _within(path: Path, base: Path, excluded: list[Path]) -> bool:
@@ -772,7 +768,7 @@ def stamp(
             continue
         relative = _relative(target.path, config.root)
         rendered = resolved.version.render(target.standard)
-        old_text = _read_exact(target.path) if target.path.is_file() else ""
+        old_text = read_exact(target.path) if target.path.is_file() else ""
         if target.generated:
             old = _generated_version(old_text)
             new_text = render_version_module(resolved, config)
@@ -796,21 +792,13 @@ def stamp(
             rendered if changed else "unchanged",
         )
         if changed and not dry_run:
-            target.path.parent.mkdir(parents=True, exist_ok=True)
-            with target.path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(new_text)
+            write_exact(target.path, new_text)
         changes.append(
             Change(
                 relative, old, rendered, diff, target.commit, changed and not dry_run
             )
         )
     return changes
-
-
-def _read_exact(path: Path) -> str:
-    """Read a file without translating its line endings."""
-    with path.open(encoding="utf-8", newline="") as handle:
-        return handle.read()
 
 
 def _generated_version(text: str) -> str | None:
@@ -898,4 +886,4 @@ def only_version_changed(
     head = repo.show(path)
     if head is None or not absolute.is_file():
         return False
-    return _same_but_for_spans(target, head, _read_exact(absolute))
+    return _same_but_for_spans(target, head, read_exact(absolute))

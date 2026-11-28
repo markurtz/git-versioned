@@ -149,6 +149,9 @@ class Version:
             post=post,
         )
 
+    def __str__(self) -> str:
+        return self.pep440()
+
     @property
     def release(self) -> Version:
         """
@@ -278,6 +281,3 @@ class Version:
             dev_rank,
             dev_num,
         )
-
-    def __str__(self) -> str:
-        return self.pep440()

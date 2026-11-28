@@ -20,7 +20,7 @@ $ git init -q && git add -A && git commit -qm "feat: first release" && gitversio
 Wrote CHANGELOG.md, Cargo.toml, Cargo.lock.
 tag       v1.0.0 at ..., created locally
 $ printf '//! The beam API.\n\n/// Parse a beam definition.\npub fn parse(text: &str) -> usize {\n    text.len()\n}\n' > src/lib.rs && git commit -qam "fix: tidy the API"
-$ gitversioned release | head -1
+$ gitversioned release | sed -n 1p
 release   2.0.0  (major, from cargo semver-checks, from 1.0.0)
 $ GITVERSIONED__SEMVER_CHECKS=false gitversioned release | head -1
 release   1.0.1  (patch, from commits, from 1.0.0)

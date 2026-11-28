@@ -32,8 +32,17 @@ Example:
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
-__all__ = ["json_span", "json_spans", "toml_span", "toml_table_spans", "yaml_span"]
+__all__ = [
+    "json_span",
+    "json_spans",
+    "read_exact",
+    "toml_span",
+    "toml_table_spans",
+    "write_exact",
+    "yaml_span",
+]
 
 _TOML_HEADER = re.compile(r"^\s*\[\[?\s*(?P<name>[^\]]+?)\s*\]\]?\s*(?:#.*)?$")
 
@@ -171,12 +180,7 @@ def json_span(text: str, path: list[str]) -> tuple[int, int] | None:
     :return: Start and end of the value between its quotes, or ``None`` when the
         path is absent, not a string, or the document is malformed.
     """
-    scanner = _JsonScanner(text)
-    try:
-        scanner.value(())
-    except IndexError:
-        return None
-    return scanner.spans.get(tuple(path))
+    return json_spans(text).get(tuple(path))
 
 
 def json_spans(text: str) -> dict[tuple[str, ...], tuple[int, int]]:
@@ -258,3 +262,26 @@ def yaml_span(text: str, path: list[str]) -> tuple[int, int] | None:
         parent_indent = indent
         child_indent = None
     return None
+
+
+def read_exact(path: Path) -> str:
+    """
+    Read a text file without translating its line endings.
+
+    :param path: File to read.
+    :return: The content, byte for byte once encoded as UTF-8.
+    """
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def write_exact(path: Path, text: str) -> None:
+    """
+    Write a text file without translating its line endings, creating its folder.
+
+    :param path: File to write.
+    :param text: The whole new content.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(text)

@@ -83,7 +83,7 @@ tagged `v1.0.0.post1`; SemVer shows it as build metadata.
 
 ```console
 $ git restore src && git reset -q --hard v1.0.0 && git commit -q --allow-empty -m "build: fix the sdist contents"
-$ gitversioned release --post | head -2
+$ gitversioned release --post | sed -n 1,2p
 release   1.0.0.post1  (set by --post, from 1.0.0)
 tag       v1.0.0.post1
 $ gitversioned release --post --write | tail -1 && git commit -qam "release: v1.0.0.post1" && gitversioned release --tag

@@ -25,6 +25,7 @@ import re
 from pathlib import Path
 
 from gitversioned.config import Config, load_config
+from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
 from gitversioned.release import package_context
@@ -73,15 +74,13 @@ def resolve_for_build(
     module = python_module(build_root / "pyproject.toml") if write else None
     if module is not None:
         text = render_version_module(resolved, config)
-        old = module.read_text(encoding="utf-8") if module.is_file() else ""
+        old = read_exact(module) if module.is_file() else ""
         # An unpacked sdist ships the module written from git, with the tag and
         # commit that PKG-INFO lacks: keep it while it names the same version.
         if resolved.source == "sdist" and _module_version(old) == resolved.version:
             text = old
         if old != text:
-            module.parent.mkdir(parents=True, exist_ok=True)
-            with module.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
+            write_exact(module, text)
         changes.append(
             Change(
                 path=module.relative_to(build_root).as_posix(),

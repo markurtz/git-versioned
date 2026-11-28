@@ -30,30 +30,34 @@ Example:
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
-from dataclasses import dataclass, field
+import sys
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import Literal, cast, get_args
 
 from loguru import logger
 
 from gitversioned import git
 from gitversioned.changes import change_commits
 from gitversioned.commits import BumpPlan, next_version, plan_bump
-from gitversioned.config import Config
+from gitversioned.config import ENV_PREFIX, Config
 from gitversioned.errors import (
     ConfigError,
     EnvironmentProblemError,
     NothingToReleaseError,
 )
 from gitversioned.model import Version
+from gitversioned.targets import all_targets, only_version_changed
 
 __all__ = [
     "BuildType",
     "Resolved",
     "env_build_type",
+    "latest_tag",
     "match_tag",
     "own_tag_folders",
     "release_tags",
@@ -62,11 +66,6 @@ __all__ = [
 ]
 
 BuildType = Literal["release", "dev", "nightly"]
-_BUILD_TYPES: Annotated[tuple[str, ...], "Values of GITVERSIONED__TYPE"] = (
-    "release",
-    "dev",
-    "nightly",
-)
 
 
 def env_build_type() -> BuildType | None:
@@ -76,12 +75,12 @@ def env_build_type() -> BuildType | None:
     :return: ``release``, ``dev`` or ``nightly``, or ``None`` when unset.
     :raises ConfigError: When the variable holds another value.
     """
-    value = os.environ.get("GITVERSIONED__TYPE", "").strip().lower()
+    value = os.environ.get(f"{ENV_PREFIX}TYPE", "").strip().lower()
     if not value:
         return None
-    if value not in _BUILD_TYPES:
+    if value not in get_args(BuildType):
         raise ConfigError(
-            f"GITVERSIONED__TYPE must be release, dev or nightly, not {value!r}."
+            f"{ENV_PREFIX}TYPE must be release, dev or nightly, not {value!r}."
         )
     return cast("BuildType", value)
 
@@ -203,6 +202,16 @@ def release_tags(template: str, names: list[str]) -> dict[str, Version]:
     return found
 
 
+def latest_tag(tags: dict[str, Version]) -> str | None:
+    """
+    Name the tag carrying the highest version.
+
+    :param tags: Tag name to version, as :func:`release_tags` returns.
+    :return: The newest tag, or ``None`` when there are none.
+    """
+    return max(tags, key=lambda name: tags[name].sort_key(), default=None)
+
+
 def own_tag_folders(config: Config) -> list[Path]:
     """
     List the folders of packages that carry their own tags.
@@ -213,11 +222,7 @@ def own_tag_folders(config: Config) -> list[Path]:
     :param config: The loaded configuration.
     :return: Absolute package folders.
     """
-    return [
-        (config.root / item.path).resolve()
-        for item in config.packages.values()
-        if item.tag
-    ]
+    return config.own_tag_folders()
 
 
 def _problem(message: str, warnings: list[str]) -> None:
@@ -307,13 +312,7 @@ def _formatted(  # noqa: PLR0913
             f"formats.{build_type} gave {text!r}, which is not a PEP 440 version."
         )
     if build_type == "nightly" and version.dev is not None:
-        version = version.with_parts(
-            pre=version.pre,
-            dev=version.dev,
-            local=version.local,
-            nightly=True,
-            post=version.post,
-        )
+        return replace(version, nightly=True)
     return version
 
 
@@ -447,9 +446,7 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
                 or os.environ.get("GITHUB_REF_NAME", "")
             )
         else:
-            text = (
-                repo.git("log", "-1", "--format=%s", check=False) if repo else ""
-            ) or ""
+            text = repo.subject() if repo else ""
         found = _SOURCE_VERSION_RE.search(text or "")
         if found is None:
             logger.info(f"the {setting} {text!r} names no version; using tags")
@@ -471,9 +468,6 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
 
 def _function_version(config: Config, spec: str) -> tuple[str, str, str]:
     """Call a ``module:function`` from the project and read its version."""
-    import importlib  # noqa: PLC0415
-    import sys  # noqa: PLC0415
-
     module_name, _, function_name = spec.partition(":")
     root = str(config.root.resolve())
     added = root not in sys.path
@@ -521,8 +515,8 @@ def _resolve_with_git(  # noqa: PLR0913
     scope = (config.root / path_scope) if path_scope else None
     excluded = [] if scope else own_tag_folders(config)
     since: str | None = None
-    if tags:
-        best = max(tags, key=lambda name: tags[name].sort_key())
+    best = latest_tag(tags)
+    if best is not None:
         resolved.tag = best
         resolved.base = tags[best]
         since = merged[best]
@@ -588,8 +582,6 @@ def _counted_dirty(config: Config, repo: git.Repo) -> list[str]:
     dirty = repo.dirty_paths()
     if not dirty:
         return []
-    from gitversioned.targets import all_targets, only_version_changed  # noqa: PLC0415
-
     try:
         known = all_targets(config)
     except ConfigError:
@@ -621,8 +613,8 @@ def _resolve_without_git(
             distance=archive.distance,
             warnings=warnings,
         )
-        if tags:
-            best = max(tags, key=lambda name: tags[name].sort_key())
+        best = latest_tag(tags)
+        if best is not None:
             resolved.tag = best
             resolved.base = tags[best]
             resolved.known = list(tags.values())
@@ -643,8 +635,8 @@ def _resolve_without_git(
         return resolved
 
     sdist = git.read_sdist_version(config.root)
-    if sdist and Version.try_parse(sdist) is not None:
-        version = Version.parse(sdist)
+    version = Version.try_parse(sdist) if sdist else None
+    if version is not None:
         kind = (
             "release"
             if version.dev is None

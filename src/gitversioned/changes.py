@@ -147,11 +147,11 @@ def read_changes(config: Config, package: str | None = None) -> list[Change]:
         if path.name.lower() == "readme.md":
             continue
         change = _parse(path, path.relative_to(config.root).as_posix())
-        if change.package is not None and change.package not in config.packages:
-            raise ConfigError(
-                f"{change.path}: unknown package {change.package!r}. Packages: "
-                f"{', '.join(config.packages) or 'none configured'}."
-            )
+        if change.package is not None:
+            try:
+                config.package(change.package)
+            except ConfigError as error:
+                raise ConfigError(f"{change.path}: {error}") from error
         own = (
             change.package
             if change.package and config.packages[change.package].tag

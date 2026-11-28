@@ -48,12 +48,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from gitversioned.compat import tomllib
 from gitversioned.errors import CheckFailedError, EnvironmentProblemError
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 if TYPE_CHECKING:
     from gitversioned.config import Config

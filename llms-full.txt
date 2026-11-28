@@ -710,12 +710,21 @@ import re
 import string
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from gitversioned.commits import NO_RELEASE_TYPES, ParsedCommit, parse_subject
+from gitversioned.commits import (
+    NO_RELEASE_TYPES,
+    ParsedCommit,
+    parse_subject,
+    pr_number,
+)
 from gitversioned.errors import ConfigError
 from gitversioned.git import Commit
 from gitversioned.github import PullRequest
 from gitversioned.model import Version
+
+if TYPE_CHECKING:
+    from gitversioned.config import Config
 
 __all__ = [
     "KINDS",
@@ -798,6 +807,29 @@ class Style:
     template: str | None = None
     pr_path: str = "pull"
 
+    @classmethod
+    def from_config(cls, config: Config) -> Style:
+        """
+        :return: The style a configuration asks for.
+        :raises ConfigError: If the template file cannot be read.
+        """
+        text = None
+        if config.changelog_template:
+            try:
+                text = (config.root / config.changelog_template).read_text(
+                    encoding="utf-8"
+                )
+            except OSError as error:
+                raise ConfigError(
+                    f"cannot read changelog_template {config.changelog_template}: "
+                    f"{error}"
+                ) from error
+        return cls(
+            layout=config.changelog_layout,
+            sections=dict(config.changelog_sections),
+            template=text,
+        )
+
     @property
     def kinds(self) -> tuple[str, ...]:
         """
@@ -822,28 +854,6 @@ class Style:
         if commit_type in NO_RELEASE_TYPES:
             return None
         return _TYPE_KIND.get(commit_type, "Changed")
-
-    @classmethod
-    def from_config(cls, config: object) -> Style:
-        """
-        :return: The style a configuration asks for.
-        :raises ConfigError: If the template file cannot be read.
-        """
-        template = getattr(config, "changelog_template", None)
-        text = None
-        if template:
-            path = getattr(config, "root", Path.cwd()) / template
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError as error:
-                raise ConfigError(
-                    f"cannot read changelog_template {template}: {error}"
-                ) from error
-        return cls(
-            layout=getattr(config, "changelog_layout", "kind"),
-            sections=dict(getattr(config, "changelog_sections", {}) or {}),
-            template=text,
-        )
 
 
 def _from_block(
@@ -889,10 +899,7 @@ def _lookup(
 ) -> tuple[ParsedCommit | None, int | None, PullRequest | None]:
     """Parse a commit, preferring its pull request's title when there is one."""
     parsed = parse_subject(commit.subject, commit.body, commit.sha)
-    number = parsed.pr if parsed else None
-    if number is None:
-        suffix = re.search(r"\([#!](\d+)\)\s*$", commit.subject)
-        number = int(suffix.group(1)) if suffix else None
+    number = parsed.pr if parsed else pr_number(commit.subject)
     request = known.get(number) if number is not None else None
     if request is not None:
         retitled = parse_subject(request.title, request.body)
@@ -1352,11 +1359,11 @@ def read_changes(config: Config, package: str | None = None) -> list[Change]:
         if path.name.lower() == "readme.md":
             continue
         change = _parse(path, path.relative_to(config.root).as_posix())
-        if change.package is not None and change.package not in config.packages:
-            raise ConfigError(
-                f"{change.path}: unknown package {change.package!r}. Packages: "
-                f"{', '.join(config.packages) or 'none configured'}."
-            )
+        if change.package is not None:
+            try:
+                config.package(change.package)
+            except ConfigError as error:
+                raise ConfigError(f"{change.path}: {error}") from error
         own = (
             change.package
             if change.package and config.packages[change.package].tag
@@ -1466,7 +1473,7 @@ from gitversioned.commits import parse_subject
 from gitversioned.config import Config
 from gitversioned.errors import ConfigError
 from gitversioned.model import Version
-from gitversioned.resolve import match_tag, release_tags
+from gitversioned.resolve import latest_tag, match_tag, release_tags
 from gitversioned.targets import all_targets
 
 __all__ = [
@@ -1659,8 +1666,8 @@ def check_tag(
                 ]
             at_head = " at HEAD"
     shown = version.pep440()
-    if existing:
-        latest = max(existing, key=lambda tag: existing[tag].sort_key())
+    latest = latest_tag(existing)
+    if latest is not None:
         if version.sort_key() <= existing[latest].sort_key():
             return [Finding("fail", "tag", f"{shown} is not newer than {latest}.")]
         findings = [Finding("ok", "tag", f"{shown}{at_head}, newer than {latest}")]
@@ -1707,7 +1714,7 @@ def _check_git(config: Config, repo: git.Repo | None) -> Finding:
             exit_code=3,
         )
     tags = release_tags(config.tag, list(repo.tags_merged()))
-    latest = max(tags, key=lambda tag: tags[tag].sort_key()) if tags else None
+    latest = latest_tag(tags)
     if repo.is_shallow() and not tags:
         return Finding(
             severity,
@@ -1776,9 +1783,6 @@ def _check_archive(config: Config, repo: git.Repo) -> Finding:
     )
 
 
-_TITLES = {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}
-
-
 def _check_forge(config: Config) -> Finding:
     """Report whether the forge (GitHub, GitLab or Gitea) is usable."""
     forge = forges.current(config)
@@ -1793,7 +1797,7 @@ def _check_forge(config: Config) -> Finding:
     return Finding(
         "warn",
         forge.name,
-        f"{missing}: release --pr, {_TITLES[forge.name]} releases and pull "
+        f"{missing}: release --pr, {forge.title} releases and pull "
         "request titles in the changelog are unavailable.",
     )
 
@@ -1866,7 +1870,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, cast, get_args
 
 import typer
 
@@ -1889,7 +1893,7 @@ from gitversioned.errors import (
     NothingToReleaseError,
 )
 from gitversioned.logging import configure_logging
-from gitversioned.model import Version
+from gitversioned.model import Level, Standard, Version
 from gitversioned.release import (
     changelog_path,
     forge_release,
@@ -1936,10 +1940,10 @@ VerboseOpt = Annotated[
 ]
 QuietOpt = Annotated[bool, typer.Option("--quiet", "-q", help="Errors only.")]
 
-_LEVELS = ("major", "minor", "patch")
+_LEVELS: tuple[str, ...] = get_args(Level)
 _PRE = ("rc", "beta", "alpha")
 _TYPES = ("dev", "nightly", "release")
-_STANDARDS = ("pep440", "semver")
+_STANDARDS: tuple[str, ...] = get_args(Standard)
 _MAX_LISTED = 5
 _GENERATED_SUBJECTS = ("Merge ", 'Revert "', "fixup! ", "squash! ", "amend! ")
 
@@ -2605,7 +2609,7 @@ def new_command(  # noqa: PLR0913
             typer.echo(f"commit    {sha[:7]}  {title}")
         return
     if package is not None:
-        package_context(config, package)
+        config.package(package)
     path = write_change(
         config,
         type_=type_,
@@ -2696,6 +2700,7 @@ from gitversioned.git import Commit
 from gitversioned.model import Level, Version
 
 __all__ = [
+    "LEVEL_RANK",
     "NO_RELEASE_TYPES",
     "BumpPlan",
     "ParsedCommit",
@@ -2705,10 +2710,11 @@ __all__ = [
     "next_version",
     "parse_subject",
     "plan_bump",
+    "pr_number",
 ]
 
 NO_RELEASE_TYPES: frozenset[str] = frozenset({"chore", "ci", "test", "release"})
-_LEVEL_RANK: dict[str, int] = {"patch": 1, "minor": 2, "major": 3}
+LEVEL_RANK: dict[str, int] = {"patch": 1, "minor": 2, "major": 3}
 
 _SUBJECT_RE = re.compile(
     r"^(?P<type>[A-Za-z][A-Za-z0-9-]*)"
@@ -2771,11 +2777,9 @@ def parse_subject(
     if match is None:
         return None
     text = match["subject"]
-    pr: int | None = None
-    pr_match = _PR_RE.search(text)
-    if pr_match:
-        pr = int(pr_match["pr"])
-        text = text[: pr_match.start()]
+    pr = pr_number(text)
+    if pr is not None:
+        text = _PR_RE.sub("", text)
     return ParsedCommit(
         type=match["type"].lower(),
         scope=match["scope"].strip() if match["scope"] else None,
@@ -2784,6 +2788,17 @@ def parse_subject(
         pr=pr,
         sha=sha,
     )
+
+
+def pr_number(subject: str) -> int | None:
+    """
+    Read the pull request number a squash commit subject ends with.
+
+    :param subject: Commit subject, conventional or not.
+    :return: The number from a ``(#N)`` or ``(!N)`` suffix, or ``None``.
+    """
+    found = _PR_RE.search(subject)
+    return int(found["pr"]) if found else None
 
 
 def level_of(
@@ -2839,9 +2854,7 @@ def plan_bump(
                 parse_subject(commit.subject, commit.body), commit.subject, levels
             )
         reasons.append((level, commit))
-        if level is not None and (
-            best is None or _LEVEL_RANK[level] > _LEVEL_RANK[best]
-        ):
+        if level is not None and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
             best = level
     return BumpPlan(level=best, reasons=tuple(reasons), shift=shift)
 
@@ -2902,14 +2915,14 @@ def next_version(
         releasable.
     :raises ConfigError: If an override is neither a level nor a version.
     """
-    if explicit and explicit not in _LEVEL_RANK:
+    if explicit and explicit not in LEVEL_RANK:
         target = Version.parse(explicit)
         if pre is None:
             return target
         target = target.release
     else:
         level_name = explicit or bump
-        if level_name is not None and level_name not in _LEVEL_RANK:
+        if level_name is not None and level_name not in LEVEL_RANK:
             raise ConfigError(
                 f"not a bump level: {level_name!r}. Use major, minor or patch."
             )
@@ -2949,6 +2962,35 @@ def next_version(
     return target.with_parts(pre=(pre, max(numbers, default=0) + 1))
 ```
 
+## File: src/gitversioned/compat.py
+
+```python
+"""
+Imports that differ between the supported Python versions.
+
+``tomllib`` joined the standard library in Python 3.11; older interpreters use
+the ``tomli`` backport, which has the same interface. Every module reads TOML
+through this one name.
+
+Example:
+::
+    from gitversioned.compat import tomllib
+
+    assert tomllib.loads('name = "demo"') == {"name": "demo"}
+"""
+
+from __future__ import annotations
+
+import sys
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover
+    import tomli as tomllib
+
+__all__ = ["tomllib"]
+```
+
 ## File: src/gitversioned/config.py
 
 ```python
@@ -2974,7 +3016,6 @@ import configparser
 import difflib
 import json
 import os
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -2983,13 +3024,9 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from gitversioned import git
+from gitversioned.compat import tomllib
 from gitversioned.errors import ConfigError
 from gitversioned.model import Version
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 __all__ = [
     "DEFAULT_TYPES",
@@ -3155,25 +3192,42 @@ class Config(BaseModel):
     home: str = Field(default="defaults", exclude=True)
     keys_set: tuple[str, ...] = Field(default=(), exclude=True)
 
-    @model_validator(mode="after")
-    def _tag_template(self) -> Config:
-        if "{version}" not in self.tag:
-            raise ValueError("`tag` must contain {version}")
-        source = self.version
-        if not (
-            source in ("auto", "branch", "commit")
-            or source.startswith(("file:", "python:"))
-            or _looks_like_version(source)
-        ):
-            raise ValueError(
-                "`version` must be auto, branch, commit, file:PATH, "
-                f"python:MODULE:FUNCTION or a version, not {source!r}"
+    @classmethod
+    def key_names(cls) -> list[str]:
+        """
+        :return: The names of the settings a home may hold.
+        """
+        return [name for name, field in cls.model_fields.items() if not field.exclude]
+
+    def package(self, name: str) -> PackageConfig:
+        """
+        Look up a package from ``[packages]``.
+
+        :param name: Package name.
+        :return: The package's settings.
+        :raises ConfigError: If no package has that name.
+        """
+        if name not in self.packages:
+            raise ConfigError(
+                f"unknown package {name!r}. Packages: "
+                f"{', '.join(self.packages) or 'none configured'}."
             )
-        if source.startswith("python:") and source.count(":") != 2:  # noqa: PLR2004
-            raise ValueError(
-                f"`version` {source!r} must name a function: python:MODULE:FUNCTION"
-            )
-        return self
+        return self.packages[name]
+
+    def own_tag_folders(self) -> list[Path]:
+        """
+        List the folders of packages that carry their own tags.
+
+        Commits that only touch these folders belong to the package's releases,
+        not to the repository's.
+
+        :return: Absolute package folders.
+        """
+        return [
+            (self.root / item.path).resolve()
+            for item in self.packages.values()
+            if item.tag
+        ]
 
     def allowed_scopes(self) -> list[str]:
         """
@@ -3195,6 +3249,26 @@ class Config(BaseModel):
             scopes += [name for name in self.packages if name not in scopes]
         return scopes
 
+    @model_validator(mode="after")
+    def _valid_tag_and_version(self) -> Config:
+        if "{version}" not in self.tag:
+            raise ValueError("`tag` must contain {version}")
+        source = self.version
+        if not (
+            source in ("auto", "branch", "commit")
+            or source.startswith(("file:", "python:"))
+            or Version.try_parse(source) is not None
+        ):
+            raise ValueError(
+                "`version` must be auto, branch, commit, file:PATH, "
+                f"python:MODULE:FUNCTION or a version, not {source!r}"
+            )
+        if source.startswith("python:") and source.count(":") != 2:  # noqa: PLR2004
+            raise ValueError(
+                f"`version` {source!r} must name a function: python:MODULE:FUNCTION"
+            )
+        return self
+
     def _scopes_file(self, name: str) -> list[str]:
         """Read the table names of one scopes file."""
         path = self.root / name
@@ -3204,67 +3278,49 @@ class Config(BaseModel):
             raise ConfigError(f"cannot read scopes file {path}: {error}") from error
         return [key for key, value in data.items() if isinstance(value, dict)]
 
-    @classmethod
-    def key_names(cls) -> list[str]:
-        """
-        :return: The names of the settings a home may hold.
-        """
-        return [name for name, field in cls.model_fields.items() if not field.exclude]
 
-
-def _looks_like_version(text: str) -> bool:
-    """Tell whether a `version` value is a literal version."""
-    return Version.try_parse(text) is not None
-
-
-_HOME_ORDER = (
-    ".config/gitversioned.toml",
-    "gitversioned.toml",
-    "pyproject.toml",
-    "Cargo.toml",
-    "package.json",
-    "setup.cfg",
-)
-
-
-def _pyproject_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _pyproject_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read ``[tool.gitversioned]`` from a pyproject file."""
     table = tomllib.loads(text).get("tool", {}).get("gitversioned")
-    return (f"{path} [tool.gitversioned]", table) if table is not None else None
+    return (f"{name} [tool.gitversioned]", table) if table is not None else None
 
 
-def _cargo_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _cargo_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read the gitversioned metadata table from a Cargo manifest."""
     data = tomllib.loads(text)
     for section in ("workspace", "package"):
         table = data.get(section, {}).get("metadata", {}).get("gitversioned")
         if table is not None:
-            return f"{path} [{section}.metadata.gitversioned]", table
+            return f"{name} [{section}.metadata.gitversioned]", table
     return None
 
 
-def _npm_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _npm_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read the ``gitversioned`` key from a package.json file."""
     table = json.loads(text).get("gitversioned")
-    return (f'{path} "gitversioned"', table) if table is not None else None
+    return (f'{name} "gitversioned"', table) if table is not None else None
 
 
-def _setup_cfg_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _setup_cfg_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read ``[tool:gitversioned]`` from a setup.cfg file."""
     parser = configparser.ConfigParser()
     parser.read_string(text)
     if not parser.has_section("tool:gitversioned"):
         return None
     table = {key: _coerce(value) for key, value in parser["tool:gitversioned"].items()}
-    return f"{path} [tool:gitversioned]", table
+    return f"{name} [tool:gitversioned]", table
 
 
-def _own_file_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _own_file_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read a gitversioned.toml file, which is settings from top to bottom."""
-    return str(path), tomllib.loads(text)
+    return name, tomllib.loads(text)
 
 
-_HOME_READERS: dict[str, Callable[[Path, str], tuple[str, dict[str, Any]] | None]] = {
+_HOMES: Annotated[
+    dict[str, Callable[[str, str], tuple[str, dict[str, Any]] | None]],
+    "Reader per config home, in priority order",
+] = {
+    ".config/gitversioned.toml": _own_file_table,
     "gitversioned.toml": _own_file_table,
     "pyproject.toml": _pyproject_table,
     "Cargo.toml": _cargo_table,
@@ -3273,14 +3329,15 @@ _HOME_READERS: dict[str, Callable[[Path, str], tuple[str, dict[str, Any]] | None
 }
 
 
-def _read_home(path: Path) -> tuple[str, dict[str, Any]] | None:
+def _read_home(root: Path, relative: str) -> tuple[str, dict[str, Any]] | None:
     """Return the label and settings table of a home file, if it holds one."""
+    path = root / relative
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return None
     try:
-        return _HOME_READERS[path.name](path, text)
+        return _HOMES[relative](relative, text)
     except (tomllib.TOMLDecodeError, json.JSONDecodeError, configparser.Error) as error:
         raise ConfigError(f"cannot parse {path}: {error}") from error
 
@@ -3301,14 +3358,8 @@ def find_homes(root: Path) -> list[tuple[str, dict[str, Any]]]:
     :param root: Folder to look in.
     :return: A label and settings table per home, in priority order.
     """
-    homes: list[tuple[str, dict[str, Any]]] = []
-    for relative in _HOME_ORDER:
-        path = root / relative
-        found = _read_home(path)
-        if found is not None:
-            label, table = found
-            homes.append((label.replace(str(path), relative, 1), table))
-    return homes
+    found = (_read_home(root, relative) for relative in _HOMES)
+    return [home for home in found if home is not None]
 
 
 def find_root(start: Path) -> Path:
@@ -3332,16 +3383,7 @@ def find_root(start: Path) -> Path:
         if current in (top, current.parent):
             break
         current = current.parent
-    return top if top is not None and _inside(start, top) else start
-
-
-def _inside(path: Path, parent: Path) -> bool:
-    """Return whether a path is the parent or below it."""
-    try:
-        path.relative_to(parent)
-    except ValueError:
-        return False
-    return True
+    return top if top is not None and start.is_relative_to(top) else start
 
 
 _RETIRED: dict[str, str] = {
@@ -3462,8 +3504,17 @@ Example:
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
-__all__ = ["json_span", "json_spans", "toml_span", "toml_table_spans", "yaml_span"]
+__all__ = [
+    "json_span",
+    "json_spans",
+    "read_exact",
+    "toml_span",
+    "toml_table_spans",
+    "write_exact",
+    "yaml_span",
+]
 
 _TOML_HEADER = re.compile(r"^\s*\[\[?\s*(?P<name>[^\]]+?)\s*\]\]?\s*(?:#.*)?$")
 
@@ -3601,12 +3652,7 @@ def json_span(text: str, path: list[str]) -> tuple[int, int] | None:
     :return: Start and end of the value between its quotes, or ``None`` when the
         path is absent, not a string, or the document is malformed.
     """
-    scanner = _JsonScanner(text)
-    try:
-        scanner.value(())
-    except IndexError:
-        return None
-    return scanner.spans.get(tuple(path))
+    return json_spans(text).get(tuple(path))
 
 
 def json_spans(text: str) -> dict[tuple[str, ...], tuple[int, int]]:
@@ -3688,6 +3734,29 @@ def yaml_span(text: str, path: list[str]) -> tuple[int, int] | None:
         parent_indent = indent
         child_indent = None
     return None
+
+
+def read_exact(path: Path) -> str:
+    """
+    Read a text file without translating its line endings.
+
+    :param path: File to read.
+    :return: The content, byte for byte once encoded as UTF-8.
+    """
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def write_exact(path: Path, text: str) -> None:
+    """
+    Write a text file without translating its line endings, creating its folder.
+
+    :param path: File to write.
+    :param text: The whole new content.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
 ```
 
 ## File: src/gitversioned/errors.py
@@ -3778,7 +3847,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -3814,7 +3884,7 @@ def remote(repo: git.Repo | None) -> tuple[str, str, str] | None:
 
 
 @dataclass
-class Forge:
+class Forge(ABC):
     """
     One forge: pull requests, labels and releases.
 
@@ -3830,11 +3900,17 @@ class Forge:
     web: str | None = None
     pr_path: str = "pull"
     cli: str = "the GitHub CLI `gh`, signed in (GH_TOKEN in CI)"
-    release_label: str = field(default="release", repr=False)
 
+    @property
+    def title(self) -> str:
+        """
+        :return: The forge's name as it is written: GitHub, GitLab or Gitea.
+        """
+        return {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}[self.name]
+
+    @abstractmethod
     def available(self) -> bool:
         """:return: True when the forge can be used."""
-        raise NotImplementedError
 
     def require(self, what: str) -> None:
         """
@@ -3846,54 +3922,54 @@ class Forge:
         if not self.available():
             raise EnvironmentProblemError(f"{what} needs {self.cli}.")
 
+    @abstractmethod
     def pull_request(self, number: int) -> PullRequest | None:
         """:return: One pull request, or ``None`` when it cannot be read."""
-        raise NotImplementedError
 
+    @abstractmethod
     def find_open(self, head: str) -> PullRequest | None:
         """:return: The open pull request for a head branch, if any."""
-        raise NotImplementedError
 
+    @abstractmethod
     def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         """:return: The pull request it opened."""
-        raise NotImplementedError
 
+    @abstractmethod
     def update(self, number: int, *, title: str, body: str) -> None:
         """Replace a pull request's title and description."""
-        raise NotImplementedError
 
+    @abstractmethod
     def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         """:return: The address of the release it created for a tag."""
-        raise NotImplementedError
 
 
 class GitHub(Forge):
     """GitHub, through ``gh``."""
 
-    def available(self) -> bool:  # noqa: D102
+    def available(self) -> bool:
         return github.available(self.root)
 
-    def pull_request(self, number: int) -> PullRequest | None:  # noqa: D102
+    def pull_request(self, number: int) -> PullRequest | None:
         return github.pull_request(self.root, number)
 
-    def find_open(self, head: str) -> PullRequest | None:  # noqa: D102
+    def find_open(self, head: str) -> PullRequest | None:
         return github.find_open_pull_request(self.root, head)
 
-    def create(  # noqa: D102
+    def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         return github.create_pull_request(
             self.root, head=head, base=base, title=title, body=body, label=label
         )
 
-    def update(self, number: int, *, title: str, body: str) -> None:  # noqa: D102
+    def update(self, number: int, *, title: str, body: str) -> None:
         github.update_pull_request(self.root, number, title=title, body=body)
 
-    def create_release(  # noqa: D102
+    def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         return github.create_release(
@@ -3909,11 +3985,12 @@ class _Rest(Forge):
     project: str = ""
     token: str = ""
 
-    def available(self) -> bool:  # noqa: D102
+    def available(self) -> bool:
         return bool(self.api and self.project and self.token)
 
+    @abstractmethod
     def _headers(self) -> dict[str, str]:
-        raise NotImplementedError
+        """:return: The headers that carry the token."""
 
     def call(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         """
@@ -3979,7 +4056,7 @@ class GitLab(_Rest):
             url=data.get("web_url", ""),
         )
 
-    def pull_request(self, number: int) -> PullRequest | None:  # noqa: D102
+    def pull_request(self, number: int) -> PullRequest | None:
         try:
             return self._to_pr(
                 self.call("GET", f"{self._base()}/merge_requests/{number}")
@@ -3987,12 +4064,12 @@ class GitLab(_Rest):
         except EnvironmentProblemError:
             return None
 
-    def find_open(self, head: str) -> PullRequest | None:  # noqa: D102
+    def find_open(self, head: str) -> PullRequest | None:
         query = urllib.parse.urlencode({"state": "opened", "source_branch": head})
         items = self.call("GET", f"{self._base()}/merge_requests?{query}") or []
         return self._to_pr(items[0]) if items else None
 
-    def create(  # noqa: D102
+    def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         data = {
@@ -4005,14 +4082,14 @@ class GitLab(_Rest):
         }
         return self._to_pr(self.call("POST", f"{self._base()}/merge_requests", data))
 
-    def update(self, number: int, *, title: str, body: str) -> None:  # noqa: D102
+    def update(self, number: int, *, title: str, body: str) -> None:
         self.call(
             "PUT",
             f"{self._base()}/merge_requests/{number}",
             {"title": title, "description": body},
         )
 
-    def create_release(  # noqa: D102
+    def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         del prerelease  # GitLab infers it from the tag.
@@ -4044,13 +4121,13 @@ class Gitea(_Rest):
             url=data.get("html_url", ""),
         )
 
-    def pull_request(self, number: int) -> PullRequest | None:  # noqa: D102
+    def pull_request(self, number: int) -> PullRequest | None:
         try:
             return self._to_pr(self.call("GET", f"{self._base()}/pulls/{number}"))
         except EnvironmentProblemError:
             return None
 
-    def find_open(self, head: str) -> PullRequest | None:  # noqa: D102
+    def find_open(self, head: str) -> PullRequest | None:
         items = self.call("GET", f"{self._base()}/pulls?state=open&limit=50") or []
         for item in items:
             if (item.get("head") or {}).get("ref") == head:
@@ -4066,7 +4143,7 @@ class Gitea(_Rest):
         )
         return int(made["id"])
 
-    def create(  # noqa: D102
+    def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         data = {
@@ -4078,12 +4155,12 @@ class Gitea(_Rest):
         }
         return self._to_pr(self.call("POST", f"{self._base()}/pulls", data))
 
-    def update(self, number: int, *, title: str, body: str) -> None:  # noqa: D102
+    def update(self, number: int, *, title: str, body: str) -> None:
         self.call(
             "PATCH", f"{self._base()}/pulls/{number}", {"title": title, "body": body}
         )
 
-    def create_release(  # noqa: D102
+    def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         if files:
@@ -4353,6 +4430,13 @@ class Repo:
         if not stamp:
             return None
         return datetime.fromtimestamp(int(stamp), tz=timezone.utc)
+
+    def subject(self, ref: str = "HEAD") -> str:
+        """
+        :return: The subject line of a commit, or an empty string when the ref
+            does not exist.
+        """
+        return self.git("log", "-1", "--format=%s", ref, check=False) or ""
 
     def branch(self) -> str | None:
         """
@@ -5080,6 +5164,9 @@ class Version:
             post=post,
         )
 
+    def __str__(self) -> str:
+        return self.pep440()
+
     @property
     def release(self) -> Version:
         """
@@ -5209,9 +5296,6 @@ class Version:
             dev_rank,
             dev_num,
         )
-
-    def __str__(self) -> str:
-        return self.pep440()
 ```
 
 ## File: src/gitversioned/publish.py
@@ -5253,12 +5337,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from gitversioned.compat import tomllib
 from gitversioned.errors import CheckFailedError, EnvironmentProblemError
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
@@ -5541,6 +5621,7 @@ from gitversioned.changelog import (
 from gitversioned.changes import change_commits
 from gitversioned.checks import check_tag
 from gitversioned.commits import (
+    LEVEL_RANK,
     BumpPlan,
     env_bump,
     level_text,
@@ -5548,6 +5629,7 @@ from gitversioned.commits import (
     parse_subject,
 )
 from gitversioned.config import Config
+from gitversioned.editors import write_exact
 from gitversioned.errors import (
     CheckFailedError,
     ConfigError,
@@ -5559,8 +5641,8 @@ from gitversioned.model import Version
 from gitversioned.publish import Published, publish, semver_breaks
 from gitversioned.resolve import (
     Resolved,
+    latest_tag,
     match_tag,
-    own_tag_folders,
     release_tags,
     resolve,
     tag_name,
@@ -5590,7 +5672,6 @@ _BUMP_LABELS = {
     "release:minor": "minor",
     "release:patch": "patch",
 }
-_RANK = {"patch": 1, "minor": 2, "major": 3}
 
 
 @dataclass
@@ -5639,12 +5720,7 @@ def package_context(config: Config, package: str | None) -> tuple[str, str | Non
     """
     if package is None:
         return config.tag, None
-    if package not in config.packages:
-        raise ConfigError(
-            f"unknown package {package!r}. Packages: "
-            f"{', '.join(config.packages) or 'none configured'}."
-        )
-    item = config.packages[package]
+    item = config.package(package)
     if item.tag is None:
         return config.tag, None
     return item.tag, item.path
@@ -5667,10 +5743,7 @@ def changelog_path(config: Config, package: str | None) -> str | None:
 
 def _require_own_tag(config: Config, package: str | None) -> None:
     """Refuse to release a package that follows the repository version."""
-    if package is None:
-        return
-    package_context(config, package)
-    if config.packages[package].tag is None:
+    if package is not None and config.package(package).tag is None:
         raise ConfigError(
             f"package {package!r} has no `tag` of its own, so it is released with "
             "the repository. Run the release without -p, or give the package a "
@@ -5715,7 +5788,7 @@ def _label_bump(
         request = requests.get(parsed.pr) if parsed and parsed.pr else None
         for label in request.labels if request else ():
             level = _BUMP_LABELS.get(label)
-            if level and (best is None or _RANK[level] > _RANK[best]):
+            if level and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
                 best = level
     return best
 
@@ -5753,8 +5826,8 @@ def _level_text(  # noqa: PLR0913
     why: str = "commits",
 ) -> str:
     """Describe how the release level was chosen, for the plan report."""
-    level = bump or (explicit if explicit in _RANK else None)
-    if explicit and explicit not in _RANK:
+    level = bump or (explicit if explicit in LEVEL_RANK else None)
+    if explicit and explicit not in LEVEL_RANK:
         text = f"set by {source}"
     elif level:
         text = f"{level}, from {source}"
@@ -5878,11 +5951,9 @@ def plan_release(  # noqa: PLR0913, PLR0914
     merged = repo.tags_merged()
     tags = release_tags(template, list(merged))
     finals = {name: found for name, found in tags.items() if found.is_final}
-    last_final = (
-        max(finals, key=lambda name: finals[name].sort_key()) if finals else None
-    )
+    last_final = latest_tag(finals)
     scope_path = (config.root / scope) if scope else None
-    excluded = [] if scope_path else own_tag_folders(config)
+    excluded = [] if scope_path else config.own_tag_folders()
     since_final = repo.commits(
         merged[last_final] if last_final else None, path=scope_path, exclude=excluded
     )
@@ -5990,9 +6061,7 @@ def write_release(config: Config, plan: ReleasePlan) -> list[str]:
         old = path.read_text(encoding="utf-8") if path.is_file() else ""
         new = insert_section(old, plan.version, plan.section)
         if new != old:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(new)
+            write_exact(path, new)
             changed.append(changelog)
     resolved = Resolved(
         version=plan.version, type="release", source="release", tag=plan.tag
@@ -6127,11 +6196,7 @@ _RELEASE_SUBJECT = re.compile(r"^release(?:\((?P<package>[^)]+)\))?: (?P<tag>\S+
 
 def _released_tag(repo: git.Repo, package: str | None) -> str | None:
     """Read the tag named by the release commit at ``HEAD``, if it is one."""
-    subjects = [repo.git("log", "-1", "--format=%s", "HEAD", check=False) or ""]
-    second = repo.git("log", "-1", "--format=%s", "HEAD^2", check=False)
-    if second:
-        subjects.append(second)
-    for subject in subjects:
+    for subject in (repo.subject(), repo.subject("HEAD^2")):
         match = _RELEASE_SUBJECT.match(subject)
         if match and (match["package"] or None) == package:
             return match["tag"]
@@ -6213,12 +6278,12 @@ def _tag_at_head(
     output = repo.git("tag", "--points-at", "HEAD", check=False)
     names: list[str] = output.split() if output else []
     found = release_tags(template, names)
-    if not found:
+    name = latest_tag(found)
+    if name is None:
         raise CheckFailedError(
             "HEAD has no release tag. Publish from the tagged release commit, "
             "or run release --tag first."
         )
-    name = max(found, key=lambda tag: found[tag].sort_key())
     return name, found[name]
 
 
@@ -6245,7 +6310,7 @@ def forge_release(
     if not forge.available():
         logger.warning(
             "no {} release created for the tag: it needs {}",
-            {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}[forge.name],
+            forge.title,
             forge.cli,
         )
         return None
@@ -6307,30 +6372,34 @@ Example:
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
-from dataclasses import dataclass, field
+import sys
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import Literal, cast, get_args
 
 from loguru import logger
 
 from gitversioned import git
 from gitversioned.changes import change_commits
 from gitversioned.commits import BumpPlan, next_version, plan_bump
-from gitversioned.config import Config
+from gitversioned.config import ENV_PREFIX, Config
 from gitversioned.errors import (
     ConfigError,
     EnvironmentProblemError,
     NothingToReleaseError,
 )
 from gitversioned.model import Version
+from gitversioned.targets import all_targets, only_version_changed
 
 __all__ = [
     "BuildType",
     "Resolved",
     "env_build_type",
+    "latest_tag",
     "match_tag",
     "own_tag_folders",
     "release_tags",
@@ -6339,11 +6408,6 @@ __all__ = [
 ]
 
 BuildType = Literal["release", "dev", "nightly"]
-_BUILD_TYPES: Annotated[tuple[str, ...], "Values of GITVERSIONED__TYPE"] = (
-    "release",
-    "dev",
-    "nightly",
-)
 
 
 def env_build_type() -> BuildType | None:
@@ -6353,12 +6417,12 @@ def env_build_type() -> BuildType | None:
     :return: ``release``, ``dev`` or ``nightly``, or ``None`` when unset.
     :raises ConfigError: When the variable holds another value.
     """
-    value = os.environ.get("GITVERSIONED__TYPE", "").strip().lower()
+    value = os.environ.get(f"{ENV_PREFIX}TYPE", "").strip().lower()
     if not value:
         return None
-    if value not in _BUILD_TYPES:
+    if value not in get_args(BuildType):
         raise ConfigError(
-            f"GITVERSIONED__TYPE must be release, dev or nightly, not {value!r}."
+            f"{ENV_PREFIX}TYPE must be release, dev or nightly, not {value!r}."
         )
     return cast("BuildType", value)
 
@@ -6480,6 +6544,16 @@ def release_tags(template: str, names: list[str]) -> dict[str, Version]:
     return found
 
 
+def latest_tag(tags: dict[str, Version]) -> str | None:
+    """
+    Name the tag carrying the highest version.
+
+    :param tags: Tag name to version, as :func:`release_tags` returns.
+    :return: The newest tag, or ``None`` when there are none.
+    """
+    return max(tags, key=lambda name: tags[name].sort_key(), default=None)
+
+
 def own_tag_folders(config: Config) -> list[Path]:
     """
     List the folders of packages that carry their own tags.
@@ -6490,11 +6564,7 @@ def own_tag_folders(config: Config) -> list[Path]:
     :param config: The loaded configuration.
     :return: Absolute package folders.
     """
-    return [
-        (config.root / item.path).resolve()
-        for item in config.packages.values()
-        if item.tag
-    ]
+    return config.own_tag_folders()
 
 
 def _problem(message: str, warnings: list[str]) -> None:
@@ -6584,13 +6654,7 @@ def _formatted(  # noqa: PLR0913
             f"formats.{build_type} gave {text!r}, which is not a PEP 440 version."
         )
     if build_type == "nightly" and version.dev is not None:
-        version = version.with_parts(
-            pre=version.pre,
-            dev=version.dev,
-            local=version.local,
-            nightly=True,
-            post=version.post,
-        )
+        return replace(version, nightly=True)
     return version
 
 
@@ -6724,9 +6788,7 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
                 or os.environ.get("GITHUB_REF_NAME", "")
             )
         else:
-            text = (
-                repo.git("log", "-1", "--format=%s", check=False) if repo else ""
-            ) or ""
+            text = repo.subject() if repo else ""
         found = _SOURCE_VERSION_RE.search(text or "")
         if found is None:
             logger.info(f"the {setting} {text!r} names no version; using tags")
@@ -6748,9 +6810,6 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
 
 def _function_version(config: Config, spec: str) -> tuple[str, str, str]:
     """Call a ``module:function`` from the project and read its version."""
-    import importlib  # noqa: PLC0415
-    import sys  # noqa: PLC0415
-
     module_name, _, function_name = spec.partition(":")
     root = str(config.root.resolve())
     added = root not in sys.path
@@ -6798,8 +6857,8 @@ def _resolve_with_git(  # noqa: PLR0913
     scope = (config.root / path_scope) if path_scope else None
     excluded = [] if scope else own_tag_folders(config)
     since: str | None = None
-    if tags:
-        best = max(tags, key=lambda name: tags[name].sort_key())
+    best = latest_tag(tags)
+    if best is not None:
         resolved.tag = best
         resolved.base = tags[best]
         since = merged[best]
@@ -6865,8 +6924,6 @@ def _counted_dirty(config: Config, repo: git.Repo) -> list[str]:
     dirty = repo.dirty_paths()
     if not dirty:
         return []
-    from gitversioned.targets import all_targets, only_version_changed  # noqa: PLC0415
-
     try:
         known = all_targets(config)
     except ConfigError:
@@ -6898,8 +6955,8 @@ def _resolve_without_git(
             distance=archive.distance,
             warnings=warnings,
         )
-        if tags:
-            best = max(tags, key=lambda name: tags[name].sort_key())
+        best = latest_tag(tags)
+        if best is not None:
             resolved.tag = best
             resolved.base = tags[best]
             resolved.known = list(tags.values())
@@ -6920,8 +6977,8 @@ def _resolve_without_git(
         return resolved
 
     sdist = git.read_sdist_version(config.root)
-    if sdist and Version.try_parse(sdist) is not None:
-        version = Version.parse(sdist)
+    version = Version.try_parse(sdist) if sdist else None
+    if version is not None:
         kind = (
             "release"
             if version.dev is None
@@ -6972,6 +7029,7 @@ from pathlib import Path
 
 from gitversioned import git
 from gitversioned.config import Config
+from gitversioned.editors import write_exact
 
 __all__ = ["ARCHIVE_TEMPLATE", "scaffold"]
 
@@ -6988,8 +7046,7 @@ def _append(path: Path, text: str) -> None:
     """Append text to a file, adding a newline first when the file lacks one."""
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
     joiner = "" if not old or old.endswith("\n") else "\n"
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        handle.write(old + joiner + text)
+    write_exact(path, old + joiner + text)
 
 
 def scaffold(config: Config) -> list[tuple[str, str, str]]:
@@ -7024,6 +7081,7 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
             and "dynamic" in text
         ):
             _append(pyproject, '\n[tool.hatch.version]\nsource = "gitversioned"\n')
+            text = pyproject.read_text(encoding="utf-8")
             actions.append(
                 (
                     "edit",
@@ -7031,9 +7089,7 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
                     '+ [tool.hatch.version] source = "gitversioned"',
                 )
             )
-        hatch = "hatchling" in text and "[tool.hatch.version]" in (
-            pyproject.read_text(encoding="utf-8")
-        )
+        hatch = "hatchling" in text and "[tool.hatch.version]" in text
         if hatch and "[tool.hatch.build.hooks.gitversioned]" not in text:
             # The hook ships version.py in the wheel and sdist even though git
             # ignores it.
@@ -7088,30 +7144,30 @@ import difflib
 import fnmatch
 import re
 import string
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from gitversioned import git
+from gitversioned.compat import tomllib
 from gitversioned.config import Config, TargetConfig
 from gitversioned.editors import (
     json_span,
     json_spans,
+    read_exact,
     toml_span,
     toml_table_spans,
+    write_exact,
     yaml_span,
 )
 from gitversioned.errors import ConfigError
 from gitversioned.model import Standard
-from gitversioned.resolve import Resolved
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
+if TYPE_CHECKING:
+    from gitversioned.resolve import Resolved
 
 __all__ = [
     "Change",
@@ -7514,9 +7570,14 @@ def _candidates(config: Config, base: Path) -> list[Path]:
     else:
         files = [path for path in base.rglob("*") if path.is_file()]
     found: list[Path] = []
+    resolved_base = base.resolve()
     for path in files:
+        # Only files discovery recognises by name are worth resolving: a large
+        # repository lists far more files than it has manifests.
+        if path.name not in _NAMED and not _is_dockerfile(path.name):
+            continue
         try:
-            relative = path.resolve().relative_to(base.resolve())
+            relative = path.resolve().relative_to(resolved_base)
         except ValueError:
             continue
         if _SKIP_DIRS.intersection(relative.parts[:-1]):
@@ -7545,17 +7606,8 @@ def _search_scope(config: Config, package: str | None) -> tuple[Path, list[Path]
     """Return the folder to search and the folders to leave out."""
     root = config.root.resolve()
     if package is None:
-        return root, [
-            (root / item.path).resolve()
-            for item in config.packages.values()
-            if item.tag
-        ]
-    if package not in config.packages:
-        raise ConfigError(
-            f"unknown package {package!r}. Packages: "
-            f"{', '.join(config.packages) or 'none configured'}."
-        )
-    return (root / config.packages[package].path).resolve(), []
+        return root, config.own_tag_folders()
+    return (root / config.package(package).path).resolve(), []
 
 
 def _within(path: Path, base: Path, excluded: list[Path]) -> bool:
@@ -7823,7 +7875,7 @@ def stamp(
             continue
         relative = _relative(target.path, config.root)
         rendered = resolved.version.render(target.standard)
-        old_text = _read_exact(target.path) if target.path.is_file() else ""
+        old_text = read_exact(target.path) if target.path.is_file() else ""
         if target.generated:
             old = _generated_version(old_text)
             new_text = render_version_module(resolved, config)
@@ -7847,21 +7899,13 @@ def stamp(
             rendered if changed else "unchanged",
         )
         if changed and not dry_run:
-            target.path.parent.mkdir(parents=True, exist_ok=True)
-            with target.path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(new_text)
+            write_exact(target.path, new_text)
         changes.append(
             Change(
                 relative, old, rendered, diff, target.commit, changed and not dry_run
             )
         )
     return changes
-
-
-def _read_exact(path: Path) -> str:
-    """Read a file without translating its line endings."""
-    with path.open(encoding="utf-8", newline="") as handle:
-        return handle.read()
 
 
 def _generated_version(text: str) -> str | None:
@@ -7949,7 +7993,7 @@ def only_version_changed(
     head = repo.show(path)
     if head is None or not absolute.is_file():
         return False
-    return _same_but_for_spans(target, head, _read_exact(absolute))
+    return _same_but_for_spans(target, head, read_exact(absolute))
 ```
 
 ## File: src/gitversioned/plugins/__init__.py
@@ -7968,6 +8012,7 @@ import re
 from pathlib import Path
 
 from gitversioned.config import Config, load_config
+from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
 from gitversioned.release import package_context
@@ -8016,15 +8061,13 @@ def resolve_for_build(
     module = python_module(build_root / "pyproject.toml") if write else None
     if module is not None:
         text = render_version_module(resolved, config)
-        old = module.read_text(encoding="utf-8") if module.is_file() else ""
+        old = read_exact(module) if module.is_file() else ""
         # An unpacked sdist ships the module written from git, with the tag and
         # commit that PKG-INFO lacks: keep it while it names the same version.
         if resolved.source == "sdist" and _module_version(old) == resolved.version:
             text = old
         if old != text:
-            module.parent.mkdir(parents=True, exist_ok=True)
-            with module.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
+            write_exact(module, text)
         changes.append(
             Change(
                 path=module.relative_to(build_root).as_posix(),
@@ -8155,6 +8198,7 @@ from pathlib import Path
 from typing import Any
 
 from gitversioned.config import load_config
+from gitversioned.editors import read_exact, write_exact
 from gitversioned.plugins import build_package
 from gitversioned.release import package_context
 from gitversioned.resolve import resolve
@@ -8190,15 +8234,13 @@ def stamped(root: Path | None = None) -> Generator[str]:
     saved: dict[Path, str] = {}
     for target in discover(config, package=scoped):
         if not target.generated and target.path.is_file():
-            with target.path.open(encoding="utf-8", newline="") as handle:
-                saved[target.path] = handle.read()
+            saved[target.path] = read_exact(target.path)
     stamp(config, resolved, package=scoped)
     try:
         yield resolved.version.pep440()
     finally:
         for path, text in saved.items():
-            with path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
+            write_exact(path, text)
 
 
 def _maturin() -> Any:
@@ -8294,16 +8336,11 @@ Example:
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
+from gitversioned.compat import tomllib
 from gitversioned.plugins import resolve_for_build
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 __all__ = ["finalize_distribution_options", "setup_keyword"]
 
@@ -13215,7 +13252,7 @@ $ git init -q && git add -A && git commit -qm "feat: first release" && gitversio
 Wrote CHANGELOG.md, Cargo.toml, Cargo.lock.
 tag       v1.0.0 at ..., created locally
 $ printf '//! The beam API.\n\n/// Parse a beam definition.\npub fn parse(text: &str) -> usize {\n    text.len()\n}\n' > src/lib.rs && git commit -qam "fix: tidy the API"
-$ gitversioned release | head -1
+$ gitversioned release | sed -n 1p
 release   2.0.0  (major, from cargo semver-checks, from 1.0.0)
 $ GITVERSIONED__SEMVER_CHECKS=false gitversioned release | head -1
 release   1.0.1  (patch, from commits, from 1.0.0)
@@ -14080,7 +14117,7 @@ tagged `v1.0.0.post1`; SemVer shows it as build metadata.
 
 ```console
 $ git restore src && git reset -q --hard v1.0.0 && git commit -q --allow-empty -m "build: fix the sdist contents"
-$ gitversioned release --post | head -2
+$ gitversioned release --post | sed -n 1,2p
 release   1.0.0.post1  (set by --post, from 1.0.0)
 tag       v1.0.0.post1
 $ gitversioned release --post --write | tail -1 && git commit -qam "release: v1.0.0.post1" && gitversioned release --tag

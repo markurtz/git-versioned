@@ -203,6 +203,13 @@ class Repo:
             return None
         return datetime.fromtimestamp(int(stamp), tz=timezone.utc)
 
+    def subject(self, ref: str = "HEAD") -> str:
+        """
+        :return: The subject line of a commit, or an empty string when the ref
+            does not exist.
+        """
+        return self.git("log", "-1", "--format=%s", ref, check=False) or ""
+
     def branch(self) -> str | None:
         """
         :return: The current branch name, or ``None`` on a detached ``HEAD``.

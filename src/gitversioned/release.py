@@ -54,6 +54,7 @@ from gitversioned.changelog import (
 from gitversioned.changes import change_commits
 from gitversioned.checks import check_tag
 from gitversioned.commits import (
+    LEVEL_RANK,
     BumpPlan,
     env_bump,
     level_text,
@@ -61,6 +62,7 @@ from gitversioned.commits import (
     parse_subject,
 )
 from gitversioned.config import Config
+from gitversioned.editors import write_exact
 from gitversioned.errors import (
     CheckFailedError,
     ConfigError,
@@ -72,8 +74,8 @@ from gitversioned.model import Version
 from gitversioned.publish import Published, publish, semver_breaks
 from gitversioned.resolve import (
     Resolved,
+    latest_tag,
     match_tag,
-    own_tag_folders,
     release_tags,
     resolve,
     tag_name,
@@ -103,7 +105,6 @@ _BUMP_LABELS = {
     "release:minor": "minor",
     "release:patch": "patch",
 }
-_RANK = {"patch": 1, "minor": 2, "major": 3}
 
 
 @dataclass
@@ -152,12 +153,7 @@ def package_context(config: Config, package: str | None) -> tuple[str, str | Non
     """
     if package is None:
         return config.tag, None
-    if package not in config.packages:
-        raise ConfigError(
-            f"unknown package {package!r}. Packages: "
-            f"{', '.join(config.packages) or 'none configured'}."
-        )
-    item = config.packages[package]
+    item = config.package(package)
     if item.tag is None:
         return config.tag, None
     return item.tag, item.path
@@ -180,10 +176,7 @@ def changelog_path(config: Config, package: str | None) -> str | None:
 
 def _require_own_tag(config: Config, package: str | None) -> None:
     """Refuse to release a package that follows the repository version."""
-    if package is None:
-        return
-    package_context(config, package)
-    if config.packages[package].tag is None:
+    if package is not None and config.package(package).tag is None:
         raise ConfigError(
             f"package {package!r} has no `tag` of its own, so it is released with "
             "the repository. Run the release without -p, or give the package a "
@@ -228,7 +221,7 @@ def _label_bump(
         request = requests.get(parsed.pr) if parsed and parsed.pr else None
         for label in request.labels if request else ():
             level = _BUMP_LABELS.get(label)
-            if level and (best is None or _RANK[level] > _RANK[best]):
+            if level and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
                 best = level
     return best
 
@@ -266,8 +259,8 @@ def _level_text(  # noqa: PLR0913
     why: str = "commits",
 ) -> str:
     """Describe how the release level was chosen, for the plan report."""
-    level = bump or (explicit if explicit in _RANK else None)
-    if explicit and explicit not in _RANK:
+    level = bump or (explicit if explicit in LEVEL_RANK else None)
+    if explicit and explicit not in LEVEL_RANK:
         text = f"set by {source}"
     elif level:
         text = f"{level}, from {source}"
@@ -391,11 +384,9 @@ def plan_release(  # noqa: PLR0913, PLR0914
     merged = repo.tags_merged()
     tags = release_tags(template, list(merged))
     finals = {name: found for name, found in tags.items() if found.is_final}
-    last_final = (
-        max(finals, key=lambda name: finals[name].sort_key()) if finals else None
-    )
+    last_final = latest_tag(finals)
     scope_path = (config.root / scope) if scope else None
-    excluded = [] if scope_path else own_tag_folders(config)
+    excluded = [] if scope_path else config.own_tag_folders()
     since_final = repo.commits(
         merged[last_final] if last_final else None, path=scope_path, exclude=excluded
     )
@@ -503,9 +494,7 @@ def write_release(config: Config, plan: ReleasePlan) -> list[str]:
         old = path.read_text(encoding="utf-8") if path.is_file() else ""
         new = insert_section(old, plan.version, plan.section)
         if new != old:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(new)
+            write_exact(path, new)
             changed.append(changelog)
     resolved = Resolved(
         version=plan.version, type="release", source="release", tag=plan.tag
@@ -640,11 +629,7 @@ _RELEASE_SUBJECT = re.compile(r"^release(?:\((?P<package>[^)]+)\))?: (?P<tag>\S+
 
 def _released_tag(repo: git.Repo, package: str | None) -> str | None:
     """Read the tag named by the release commit at ``HEAD``, if it is one."""
-    subjects = [repo.git("log", "-1", "--format=%s", "HEAD", check=False) or ""]
-    second = repo.git("log", "-1", "--format=%s", "HEAD^2", check=False)
-    if second:
-        subjects.append(second)
-    for subject in subjects:
+    for subject in (repo.subject(), repo.subject("HEAD^2")):
         match = _RELEASE_SUBJECT.match(subject)
         if match and (match["package"] or None) == package:
             return match["tag"]
@@ -726,12 +711,12 @@ def _tag_at_head(
     output = repo.git("tag", "--points-at", "HEAD", check=False)
     names: list[str] = output.split() if output else []
     found = release_tags(template, names)
-    if not found:
+    name = latest_tag(found)
+    if name is None:
         raise CheckFailedError(
             "HEAD has no release tag. Publish from the tagged release commit, "
             "or run release --tag first."
         )
-    name = max(found, key=lambda tag: found[tag].sort_key())
     return name, found[name]
 
 
@@ -758,7 +743,7 @@ def forge_release(
     if not forge.available():
         logger.warning(
             "no {} release created for the tag: it needs {}",
-            {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}[forge.name],
+            forge.title,
             forge.cli,
         )
         return None

@@ -34,7 +34,6 @@ import configparser
 import difflib
 import json
 import os
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -43,13 +42,9 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from gitversioned import git
+from gitversioned.compat import tomllib
 from gitversioned.errors import ConfigError
 from gitversioned.model import Version
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 __all__ = [
     "DEFAULT_TYPES",
@@ -215,25 +210,42 @@ class Config(BaseModel):
     home: str = Field(default="defaults", exclude=True)
     keys_set: tuple[str, ...] = Field(default=(), exclude=True)
 
-    @model_validator(mode="after")
-    def _tag_template(self) -> Config:
-        if "{version}" not in self.tag:
-            raise ValueError("`tag` must contain {version}")
-        source = self.version
-        if not (
-            source in ("auto", "branch", "commit")
-            or source.startswith(("file:", "python:"))
-            or _looks_like_version(source)
-        ):
-            raise ValueError(
-                "`version` must be auto, branch, commit, file:PATH, "
-                f"python:MODULE:FUNCTION or a version, not {source!r}"
+    @classmethod
+    def key_names(cls) -> list[str]:
+        """
+        :return: The names of the settings a home may hold.
+        """
+        return [name for name, field in cls.model_fields.items() if not field.exclude]
+
+    def package(self, name: str) -> PackageConfig:
+        """
+        Look up a package from ``[packages]``.
+
+        :param name: Package name.
+        :return: The package's settings.
+        :raises ConfigError: If no package has that name.
+        """
+        if name not in self.packages:
+            raise ConfigError(
+                f"unknown package {name!r}. Packages: "
+                f"{', '.join(self.packages) or 'none configured'}."
             )
-        if source.startswith("python:") and source.count(":") != 2:  # noqa: PLR2004
-            raise ValueError(
-                f"`version` {source!r} must name a function: python:MODULE:FUNCTION"
-            )
-        return self
+        return self.packages[name]
+
+    def own_tag_folders(self) -> list[Path]:
+        """
+        List the folders of packages that carry their own tags.
+
+        Commits that only touch these folders belong to the package's releases,
+        not to the repository's.
+
+        :return: Absolute package folders.
+        """
+        return [
+            (self.root / item.path).resolve()
+            for item in self.packages.values()
+            if item.tag
+        ]
 
     def allowed_scopes(self) -> list[str]:
         """
@@ -255,6 +267,26 @@ class Config(BaseModel):
             scopes += [name for name in self.packages if name not in scopes]
         return scopes
 
+    @model_validator(mode="after")
+    def _valid_tag_and_version(self) -> Config:
+        if "{version}" not in self.tag:
+            raise ValueError("`tag` must contain {version}")
+        source = self.version
+        if not (
+            source in ("auto", "branch", "commit")
+            or source.startswith(("file:", "python:"))
+            or Version.try_parse(source) is not None
+        ):
+            raise ValueError(
+                "`version` must be auto, branch, commit, file:PATH, "
+                f"python:MODULE:FUNCTION or a version, not {source!r}"
+            )
+        if source.startswith("python:") and source.count(":") != 2:  # noqa: PLR2004
+            raise ValueError(
+                f"`version` {source!r} must name a function: python:MODULE:FUNCTION"
+            )
+        return self
+
     def _scopes_file(self, name: str) -> list[str]:
         """Read the table names of one scopes file."""
         path = self.root / name
@@ -264,67 +296,49 @@ class Config(BaseModel):
             raise ConfigError(f"cannot read scopes file {path}: {error}") from error
         return [key for key, value in data.items() if isinstance(value, dict)]
 
-    @classmethod
-    def key_names(cls) -> list[str]:
-        """
-        :return: The names of the settings a home may hold.
-        """
-        return [name for name, field in cls.model_fields.items() if not field.exclude]
 
-
-def _looks_like_version(text: str) -> bool:
-    """Tell whether a `version` value is a literal version."""
-    return Version.try_parse(text) is not None
-
-
-_HOME_ORDER = (
-    ".config/gitversioned.toml",
-    "gitversioned.toml",
-    "pyproject.toml",
-    "Cargo.toml",
-    "package.json",
-    "setup.cfg",
-)
-
-
-def _pyproject_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _pyproject_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read ``[tool.gitversioned]`` from a pyproject file."""
     table = tomllib.loads(text).get("tool", {}).get("gitversioned")
-    return (f"{path} [tool.gitversioned]", table) if table is not None else None
+    return (f"{name} [tool.gitversioned]", table) if table is not None else None
 
 
-def _cargo_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _cargo_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read the gitversioned metadata table from a Cargo manifest."""
     data = tomllib.loads(text)
     for section in ("workspace", "package"):
         table = data.get(section, {}).get("metadata", {}).get("gitversioned")
         if table is not None:
-            return f"{path} [{section}.metadata.gitversioned]", table
+            return f"{name} [{section}.metadata.gitversioned]", table
     return None
 
 
-def _npm_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _npm_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read the ``gitversioned`` key from a package.json file."""
     table = json.loads(text).get("gitversioned")
-    return (f'{path} "gitversioned"', table) if table is not None else None
+    return (f'{name} "gitversioned"', table) if table is not None else None
 
 
-def _setup_cfg_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _setup_cfg_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read ``[tool:gitversioned]`` from a setup.cfg file."""
     parser = configparser.ConfigParser()
     parser.read_string(text)
     if not parser.has_section("tool:gitversioned"):
         return None
     table = {key: _coerce(value) for key, value in parser["tool:gitversioned"].items()}
-    return f"{path} [tool:gitversioned]", table
+    return f"{name} [tool:gitversioned]", table
 
 
-def _own_file_table(path: Path, text: str) -> tuple[str, dict[str, Any]] | None:
+def _own_file_table(name: str, text: str) -> tuple[str, dict[str, Any]] | None:
     """Read a gitversioned.toml file, which is settings from top to bottom."""
-    return str(path), tomllib.loads(text)
+    return name, tomllib.loads(text)
 
 
-_HOME_READERS: dict[str, Callable[[Path, str], tuple[str, dict[str, Any]] | None]] = {
+_HOMES: Annotated[
+    dict[str, Callable[[str, str], tuple[str, dict[str, Any]] | None]],
+    "Reader per config home, in priority order",
+] = {
+    ".config/gitversioned.toml": _own_file_table,
     "gitversioned.toml": _own_file_table,
     "pyproject.toml": _pyproject_table,
     "Cargo.toml": _cargo_table,
@@ -333,14 +347,15 @@ _HOME_READERS: dict[str, Callable[[Path, str], tuple[str, dict[str, Any]] | None
 }
 
 
-def _read_home(path: Path) -> tuple[str, dict[str, Any]] | None:
+def _read_home(root: Path, relative: str) -> tuple[str, dict[str, Any]] | None:
     """Return the label and settings table of a home file, if it holds one."""
+    path = root / relative
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return None
     try:
-        return _HOME_READERS[path.name](path, text)
+        return _HOMES[relative](relative, text)
     except (tomllib.TOMLDecodeError, json.JSONDecodeError, configparser.Error) as error:
         raise ConfigError(f"cannot parse {path}: {error}") from error
 
@@ -361,14 +376,8 @@ def find_homes(root: Path) -> list[tuple[str, dict[str, Any]]]:
     :param root: Folder to look in.
     :return: A label and settings table per home, in priority order.
     """
-    homes: list[tuple[str, dict[str, Any]]] = []
-    for relative in _HOME_ORDER:
-        path = root / relative
-        found = _read_home(path)
-        if found is not None:
-            label, table = found
-            homes.append((label.replace(str(path), relative, 1), table))
-    return homes
+    found = (_read_home(root, relative) for relative in _HOMES)
+    return [home for home in found if home is not None]
 
 
 def find_root(start: Path) -> Path:
@@ -392,16 +401,7 @@ def find_root(start: Path) -> Path:
         if current in (top, current.parent):
             break
         current = current.parent
-    return top if top is not None and _inside(start, top) else start
-
-
-def _inside(path: Path, parent: Path) -> bool:
-    """Return whether a path is the parent or below it."""
-    try:
-        path.relative_to(parent)
-    except ValueError:
-        return False
-    return True
+    return top if top is not None and start.is_relative_to(top) else start
 
 
 _RETIRED: dict[str, str] = {

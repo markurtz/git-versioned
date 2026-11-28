@@ -215,3 +215,19 @@ class TestDiscoverySkips:
         targets = discover(load_config(tmp_path))
         assert len(targets) == 2
         assert not next(t for t in targets if "examples" in t.path.parts).commit
+
+
+class TestPackages:
+    """Looking up ``[packages]`` entries."""
+
+    @pytest.mark.sanity
+    def test_package(self, tmp_path: Path) -> None:
+        """A known package is returned and an unknown one names the choices."""
+        config = Config(
+            root=tmp_path,
+            packages={"core": {"path": "packages/core", "tag": "core-v{version}"}},
+        )
+        assert config.package("core").path == "packages/core"
+        assert config.own_tag_folders() == [(tmp_path / "packages/core").resolve()]
+        with pytest.raises(ConfigError, match="unknown package 'cli'. Packages: core"):
+            config.package("cli")

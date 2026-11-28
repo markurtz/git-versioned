@@ -42,7 +42,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -78,7 +79,7 @@ def remote(repo: git.Repo | None) -> tuple[str, str, str] | None:
 
 
 @dataclass
-class Forge:
+class Forge(ABC):
     """
     One forge: pull requests, labels and releases.
 
@@ -94,11 +95,17 @@ class Forge:
     web: str | None = None
     pr_path: str = "pull"
     cli: str = "the GitHub CLI `gh`, signed in (GH_TOKEN in CI)"
-    release_label: str = field(default="release", repr=False)
 
+    @property
+    def title(self) -> str:
+        """
+        :return: The forge's name as it is written: GitHub, GitLab or Gitea.
+        """
+        return {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}[self.name]
+
+    @abstractmethod
     def available(self) -> bool:
         """:return: True when the forge can be used."""
-        raise NotImplementedError
 
     def require(self, what: str) -> None:
         """
@@ -110,54 +117,54 @@ class Forge:
         if not self.available():
             raise EnvironmentProblemError(f"{what} needs {self.cli}.")
 
+    @abstractmethod
     def pull_request(self, number: int) -> PullRequest | None:
         """:return: One pull request, or ``None`` when it cannot be read."""
-        raise NotImplementedError
 
+    @abstractmethod
     def find_open(self, head: str) -> PullRequest | None:
         """:return: The open pull request for a head branch, if any."""
-        raise NotImplementedError
 
+    @abstractmethod
     def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         """:return: The pull request it opened."""
-        raise NotImplementedError
 
+    @abstractmethod
     def update(self, number: int, *, title: str, body: str) -> None:
         """Replace a pull request's title and description."""
-        raise NotImplementedError
 
+    @abstractmethod
     def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         """:return: The address of the release it created for a tag."""
-        raise NotImplementedError
 
 
 class GitHub(Forge):
     """GitHub, through ``gh``."""
 
-    def available(self) -> bool:  # noqa: D102
+    def available(self) -> bool:
         return github.available(self.root)
 
-    def pull_request(self, number: int) -> PullRequest | None:  # noqa: D102
+    def pull_request(self, number: int) -> PullRequest | None:
         return github.pull_request(self.root, number)
 
-    def find_open(self, head: str) -> PullRequest | None:  # noqa: D102
+    def find_open(self, head: str) -> PullRequest | None:
         return github.find_open_pull_request(self.root, head)
 
-    def create(  # noqa: D102
+    def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         return github.create_pull_request(
             self.root, head=head, base=base, title=title, body=body, label=label
         )
 
-    def update(self, number: int, *, title: str, body: str) -> None:  # noqa: D102
+    def update(self, number: int, *, title: str, body: str) -> None:
         github.update_pull_request(self.root, number, title=title, body=body)
 
-    def create_release(  # noqa: D102
+    def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         return github.create_release(
@@ -173,11 +180,12 @@ class _Rest(Forge):
     project: str = ""
     token: str = ""
 
-    def available(self) -> bool:  # noqa: D102
+    def available(self) -> bool:
         return bool(self.api and self.project and self.token)
 
+    @abstractmethod
     def _headers(self) -> dict[str, str]:
-        raise NotImplementedError
+        """:return: The headers that carry the token."""
 
     def call(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         """
@@ -243,7 +251,7 @@ class GitLab(_Rest):
             url=data.get("web_url", ""),
         )
 
-    def pull_request(self, number: int) -> PullRequest | None:  # noqa: D102
+    def pull_request(self, number: int) -> PullRequest | None:
         try:
             return self._to_pr(
                 self.call("GET", f"{self._base()}/merge_requests/{number}")
@@ -251,12 +259,12 @@ class GitLab(_Rest):
         except EnvironmentProblemError:
             return None
 
-    def find_open(self, head: str) -> PullRequest | None:  # noqa: D102
+    def find_open(self, head: str) -> PullRequest | None:
         query = urllib.parse.urlencode({"state": "opened", "source_branch": head})
         items = self.call("GET", f"{self._base()}/merge_requests?{query}") or []
         return self._to_pr(items[0]) if items else None
 
-    def create(  # noqa: D102
+    def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         data = {
@@ -269,14 +277,14 @@ class GitLab(_Rest):
         }
         return self._to_pr(self.call("POST", f"{self._base()}/merge_requests", data))
 
-    def update(self, number: int, *, title: str, body: str) -> None:  # noqa: D102
+    def update(self, number: int, *, title: str, body: str) -> None:
         self.call(
             "PUT",
             f"{self._base()}/merge_requests/{number}",
             {"title": title, "description": body},
         )
 
-    def create_release(  # noqa: D102
+    def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         del prerelease  # GitLab infers it from the tag.
@@ -308,13 +316,13 @@ class Gitea(_Rest):
             url=data.get("html_url", ""),
         )
 
-    def pull_request(self, number: int) -> PullRequest | None:  # noqa: D102
+    def pull_request(self, number: int) -> PullRequest | None:
         try:
             return self._to_pr(self.call("GET", f"{self._base()}/pulls/{number}"))
         except EnvironmentProblemError:
             return None
 
-    def find_open(self, head: str) -> PullRequest | None:  # noqa: D102
+    def find_open(self, head: str) -> PullRequest | None:
         items = self.call("GET", f"{self._base()}/pulls?state=open&limit=50") or []
         for item in items:
             if (item.get("head") or {}).get("ref") == head:
@@ -330,7 +338,7 @@ class Gitea(_Rest):
         )
         return int(made["id"])
 
-    def create(  # noqa: D102
+    def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
         data = {
@@ -342,12 +350,12 @@ class Gitea(_Rest):
         }
         return self._to_pr(self.call("POST", f"{self._base()}/pulls", data))
 
-    def update(self, number: int, *, title: str, body: str) -> None:  # noqa: D102
+    def update(self, number: int, *, title: str, body: str) -> None:
         self.call(
             "PATCH", f"{self._base()}/pulls/{number}", {"title": title, "body": body}
         )
 
-    def create_release(  # noqa: D102
+    def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
         if files:

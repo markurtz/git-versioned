@@ -42,6 +42,7 @@ from gitversioned.git import Commit
 from gitversioned.model import Level, Version
 
 __all__ = [
+    "LEVEL_RANK",
     "NO_RELEASE_TYPES",
     "BumpPlan",
     "ParsedCommit",
@@ -51,10 +52,11 @@ __all__ = [
     "next_version",
     "parse_subject",
     "plan_bump",
+    "pr_number",
 ]
 
 NO_RELEASE_TYPES: frozenset[str] = frozenset({"chore", "ci", "test", "release"})
-_LEVEL_RANK: dict[str, int] = {"patch": 1, "minor": 2, "major": 3}
+LEVEL_RANK: dict[str, int] = {"patch": 1, "minor": 2, "major": 3}
 
 _SUBJECT_RE = re.compile(
     r"^(?P<type>[A-Za-z][A-Za-z0-9-]*)"
@@ -117,11 +119,9 @@ def parse_subject(
     if match is None:
         return None
     text = match["subject"]
-    pr: int | None = None
-    pr_match = _PR_RE.search(text)
-    if pr_match:
-        pr = int(pr_match["pr"])
-        text = text[: pr_match.start()]
+    pr = pr_number(text)
+    if pr is not None:
+        text = _PR_RE.sub("", text)
     return ParsedCommit(
         type=match["type"].lower(),
         scope=match["scope"].strip() if match["scope"] else None,
@@ -130,6 +130,17 @@ def parse_subject(
         pr=pr,
         sha=sha,
     )
+
+
+def pr_number(subject: str) -> int | None:
+    """
+    Read the pull request number a squash commit subject ends with.
+
+    :param subject: Commit subject, conventional or not.
+    :return: The number from a ``(#N)`` or ``(!N)`` suffix, or ``None``.
+    """
+    found = _PR_RE.search(subject)
+    return int(found["pr"]) if found else None
 
 
 def level_of(
@@ -185,9 +196,7 @@ def plan_bump(
                 parse_subject(commit.subject, commit.body), commit.subject, levels
             )
         reasons.append((level, commit))
-        if level is not None and (
-            best is None or _LEVEL_RANK[level] > _LEVEL_RANK[best]
-        ):
+        if level is not None and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
             best = level
     return BumpPlan(level=best, reasons=tuple(reasons), shift=shift)
 
@@ -248,14 +257,14 @@ def next_version(
         releasable.
     :raises ConfigError: If an override is neither a level nor a version.
     """
-    if explicit and explicit not in _LEVEL_RANK:
+    if explicit and explicit not in LEVEL_RANK:
         target = Version.parse(explicit)
         if pre is None:
             return target
         target = target.release
     else:
         level_name = explicit or bump
-        if level_name is not None and level_name not in _LEVEL_RANK:
+        if level_name is not None and level_name not in LEVEL_RANK:
             raise ConfigError(
                 f"not a bump level: {level_name!r}. Use major, minor or patch."
             )

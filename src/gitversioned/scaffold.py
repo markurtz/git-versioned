@@ -33,6 +33,7 @@ from pathlib import Path
 
 from gitversioned import git
 from gitversioned.config import Config
+from gitversioned.editors import write_exact
 
 __all__ = ["ARCHIVE_TEMPLATE", "scaffold"]
 
@@ -49,8 +50,7 @@ def _append(path: Path, text: str) -> None:
     """Append text to a file, adding a newline first when the file lacks one."""
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
     joiner = "" if not old or old.endswith("\n") else "\n"
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        handle.write(old + joiner + text)
+    write_exact(path, old + joiner + text)
 
 
 def scaffold(config: Config) -> list[tuple[str, str, str]]:
@@ -85,6 +85,7 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
             and "dynamic" in text
         ):
             _append(pyproject, '\n[tool.hatch.version]\nsource = "gitversioned"\n')
+            text = pyproject.read_text(encoding="utf-8")
             actions.append(
                 (
                     "edit",
@@ -92,9 +93,7 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
                     '+ [tool.hatch.version] source = "gitversioned"',
                 )
             )
-        hatch = "hatchling" in text and "[tool.hatch.version]" in (
-            pyproject.read_text(encoding="utf-8")
-        )
+        hatch = "hatchling" in text and "[tool.hatch.version]" in text
         if hatch and "[tool.hatch.build.hooks.gitversioned]" not in text:
             # The hook ships version.py in the wheel and sdist even though git
             # ignores it.

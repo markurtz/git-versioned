@@ -39,12 +39,21 @@ import re
 import string
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from gitversioned.commits import NO_RELEASE_TYPES, ParsedCommit, parse_subject
+from gitversioned.commits import (
+    NO_RELEASE_TYPES,
+    ParsedCommit,
+    parse_subject,
+    pr_number,
+)
 from gitversioned.errors import ConfigError
 from gitversioned.git import Commit
 from gitversioned.github import PullRequest
 from gitversioned.model import Version
+
+if TYPE_CHECKING:
+    from gitversioned.config import Config
 
 __all__ = [
     "KINDS",
@@ -127,6 +136,29 @@ class Style:
     template: str | None = None
     pr_path: str = "pull"
 
+    @classmethod
+    def from_config(cls, config: Config) -> Style:
+        """
+        :return: The style a configuration asks for.
+        :raises ConfigError: If the template file cannot be read.
+        """
+        text = None
+        if config.changelog_template:
+            try:
+                text = (config.root / config.changelog_template).read_text(
+                    encoding="utf-8"
+                )
+            except OSError as error:
+                raise ConfigError(
+                    f"cannot read changelog_template {config.changelog_template}: "
+                    f"{error}"
+                ) from error
+        return cls(
+            layout=config.changelog_layout,
+            sections=dict(config.changelog_sections),
+            template=text,
+        )
+
     @property
     def kinds(self) -> tuple[str, ...]:
         """
@@ -151,28 +183,6 @@ class Style:
         if commit_type in NO_RELEASE_TYPES:
             return None
         return _TYPE_KIND.get(commit_type, "Changed")
-
-    @classmethod
-    def from_config(cls, config: object) -> Style:
-        """
-        :return: The style a configuration asks for.
-        :raises ConfigError: If the template file cannot be read.
-        """
-        template = getattr(config, "changelog_template", None)
-        text = None
-        if template:
-            path = getattr(config, "root", Path.cwd()) / template
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError as error:
-                raise ConfigError(
-                    f"cannot read changelog_template {template}: {error}"
-                ) from error
-        return cls(
-            layout=getattr(config, "changelog_layout", "kind"),
-            sections=dict(getattr(config, "changelog_sections", {}) or {}),
-            template=text,
-        )
 
 
 def _from_block(
@@ -218,10 +228,7 @@ def _lookup(
 ) -> tuple[ParsedCommit | None, int | None, PullRequest | None]:
     """Parse a commit, preferring its pull request's title when there is one."""
     parsed = parse_subject(commit.subject, commit.body, commit.sha)
-    number = parsed.pr if parsed else None
-    if number is None:
-        suffix = re.search(r"\([#!](\d+)\)\s*$", commit.subject)
-        number = int(suffix.group(1)) if suffix else None
+    number = parsed.pr if parsed else pr_number(commit.subject)
     request = known.get(number) if number is not None else None
     if request is not None:
         retitled = parse_subject(request.title, request.body)

@@ -16,9 +16,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from gitversioned.editors import json_span, toml_span, yaml_span
+from gitversioned.editors import (
+    json_span,
+    read_exact,
+    toml_span,
+    write_exact,
+    yaml_span,
+)
 
 TOML = """# comment
 name = "root"
@@ -133,3 +141,16 @@ class TestYamlSpan:
     def test_span(self, path: list[str], expected: str | None) -> None:
         """Top-level and nested keys resolve; comments and quotes are left out."""
         assert _text(YAML, yaml_span(YAML, path)) == expected
+
+
+class TestExactFiles:
+    """Reading and writing text without touching its line endings."""
+
+    @pytest.mark.sanity
+    @pytest.mark.parametrize("text", ["a\r\nb\r\n", "a\nb\n", "a\rb", ""])
+    def test_round_trip(self, tmp_path: Path, text: str) -> None:
+        """Every line ending survives, and missing folders are created."""
+        path = tmp_path / "nested" / "file.txt"
+        write_exact(path, text)
+        assert path.read_bytes() == text.encode()
+        assert read_exact(path) == text

@@ -37,6 +37,7 @@ This file provides repository-specific context, setup instructions, executable c
   - `commits.py`: Conventional Commit parsing and bump rules (`levels`, `zero_shift`).
   - `changes.py`: Change files in `.changes/`, read, turned into commit-like entries and written by `new`.
   - `editors.py`, `targets.py`: Locating version values in files, discovery and stamping.
+  - `compat.py`: Imports that differ between Python versions (`tomllib`). Read TOML through it.
   - `changelog.py`, `github.py`, `forges.py`, `release.py`: Changelog sections and their style, the `gh` CLI wrapper, the GitHub/GitLab/Gitea forge layer, release planning, the release pull request, tagging and the forge release.
   - `publish.py`: `release --publish` (PyPI, crates.io, npm) and `cargo semver-checks`.
   - `checks.py`: Findings for `check`.

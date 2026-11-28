@@ -39,7 +39,7 @@ from gitversioned.commits import parse_subject
 from gitversioned.config import Config
 from gitversioned.errors import ConfigError
 from gitversioned.model import Version
-from gitversioned.resolve import match_tag, release_tags
+from gitversioned.resolve import latest_tag, match_tag, release_tags
 from gitversioned.targets import all_targets
 
 __all__ = [
@@ -232,8 +232,8 @@ def check_tag(
                 ]
             at_head = " at HEAD"
     shown = version.pep440()
-    if existing:
-        latest = max(existing, key=lambda tag: existing[tag].sort_key())
+    latest = latest_tag(existing)
+    if latest is not None:
         if version.sort_key() <= existing[latest].sort_key():
             return [Finding("fail", "tag", f"{shown} is not newer than {latest}.")]
         findings = [Finding("ok", "tag", f"{shown}{at_head}, newer than {latest}")]
@@ -280,7 +280,7 @@ def _check_git(config: Config, repo: git.Repo | None) -> Finding:
             exit_code=3,
         )
     tags = release_tags(config.tag, list(repo.tags_merged()))
-    latest = max(tags, key=lambda tag: tags[tag].sort_key()) if tags else None
+    latest = latest_tag(tags)
     if repo.is_shallow() and not tags:
         return Finding(
             severity,
@@ -349,9 +349,6 @@ def _check_archive(config: Config, repo: git.Repo) -> Finding:
     )
 
 
-_TITLES = {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}
-
-
 def _check_forge(config: Config) -> Finding:
     """Report whether the forge (GitHub, GitLab or Gitea) is usable."""
     forge = forges.current(config)
@@ -366,7 +363,7 @@ def _check_forge(config: Config) -> Finding:
     return Finding(
         "warn",
         forge.name,
-        f"{missing}: release --pr, {_TITLES[forge.name]} releases and pull "
+        f"{missing}: release --pr, {forge.title} releases and pull "
         "request titles in the changelog are unavailable.",
     )
 

@@ -32,16 +32,11 @@ Example:
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
+from gitversioned.compat import tomllib
 from gitversioned.plugins import resolve_for_build
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 __all__ = ["finalize_distribution_options", "setup_keyword"]
 

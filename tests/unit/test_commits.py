@@ -18,7 +18,13 @@ from __future__ import annotations
 
 import pytest
 
-from gitversioned.commits import level_of, next_version, parse_subject, plan_bump
+from gitversioned.commits import (
+    level_of,
+    next_version,
+    parse_subject,
+    plan_bump,
+    pr_number,
+)
 from gitversioned.errors import ConfigError, NothingToReleaseError
 from gitversioned.git import Commit
 from gitversioned.model import Version
@@ -219,3 +225,21 @@ class TestNextVersion:
             ).pep440()
             == "1.3.0rc3"
         )
+
+
+class TestPrNumber:
+    """The pull request number a squash commit subject ends with."""
+
+    @pytest.mark.sanity
+    @pytest.mark.parametrize(
+        ("subject", "expected"),
+        [
+            ("feat(cli): add explain (#41)", 41),
+            ("Add explain (!7) ", 7),
+            ("fix: handle (#3) in the middle", None),
+            ("docs: no suffix", None),
+        ],
+    )
+    def test_invocation(self, subject: str, expected: int | None) -> None:
+        """Only a suffix counts, on conventional and plain subjects alike."""
+        assert pr_number(subject) == expected

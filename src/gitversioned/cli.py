@@ -36,7 +36,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, cast, get_args
 
 import typer
 
@@ -59,7 +59,7 @@ from gitversioned.errors import (
     NothingToReleaseError,
 )
 from gitversioned.logging import configure_logging
-from gitversioned.model import Version
+from gitversioned.model import Level, Standard, Version
 from gitversioned.release import (
     changelog_path,
     forge_release,
@@ -106,10 +106,10 @@ VerboseOpt = Annotated[
 ]
 QuietOpt = Annotated[bool, typer.Option("--quiet", "-q", help="Errors only.")]
 
-_LEVELS = ("major", "minor", "patch")
+_LEVELS: tuple[str, ...] = get_args(Level)
 _PRE = ("rc", "beta", "alpha")
 _TYPES = ("dev", "nightly", "release")
-_STANDARDS = ("pep440", "semver")
+_STANDARDS: tuple[str, ...] = get_args(Standard)
 _MAX_LISTED = 5
 _GENERATED_SUBJECTS = ("Merge ", 'Revert "', "fixup! ", "squash! ", "amend! ")
 
@@ -775,7 +775,7 @@ def new_command(  # noqa: PLR0913
             typer.echo(f"commit    {sha[:7]}  {title}")
         return
     if package is not None:
-        package_context(config, package)
+        config.package(package)
     path = write_change(
         config,
         type_=type_,

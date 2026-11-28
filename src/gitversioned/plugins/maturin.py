@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from gitversioned.config import load_config
+from gitversioned.editors import read_exact, write_exact
 from gitversioned.plugins import build_package
 from gitversioned.release import package_context
 from gitversioned.resolve import resolve
@@ -69,15 +70,13 @@ def stamped(root: Path | None = None) -> Generator[str]:
     saved: dict[Path, str] = {}
     for target in discover(config, package=scoped):
         if not target.generated and target.path.is_file():
-            with target.path.open(encoding="utf-8", newline="") as handle:
-                saved[target.path] = handle.read()
+            saved[target.path] = read_exact(target.path)
     stamp(config, resolved, package=scoped)
     try:
         yield resolved.version.pep440()
     finally:
         for path, text in saved.items():
-            with path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
+            write_exact(path, text)
 
 
 def _maturin() -> Any:
