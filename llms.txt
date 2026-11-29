@@ -2,7 +2,7 @@
 
 > One version for a whole repository, from git tags: resolved, stamped into every manifest, checked and released.
 
-`gitversioned` resolves the version of a checkout from its release tags, stamps it into Python, Rust, npm, Helm and container manifests with scoped text edits, validates Conventional Commit titles and drives a reviewed release (changelog, release pull request, tag). It has three commands: `version`, `check` and `release`.
+`gitversioned` resolves the version of a checkout from its release tags, stamps it into Python, Rust, npm, Helm and container manifests with scoped text edits, validates Conventional Commit titles and drives a reviewed release (changelog, release pull request, tag). It has five commands: `version`, `check` and `release`, plus `new` for change files and an optional `init`.
 For the merged project configuration, source and guides, see [llms-full.txt](llms-full.txt).
 
 ## Primary Documentation Links

@@ -20,7 +20,7 @@ This file provides repository-specific context, setup instructions, executable c
 
 ## System Overview
 
-`gitversioned` gives a repository one version, taken from its git tags. It resolves that version, stamps it into every Python, Rust, npm, Helm and container manifest with scoped text edits, validates Conventional Commit titles and drives a reviewed release (changelog, release pull request, tag). The command line has three commands, `version`, `check` and `release`, plus `new` for change files and an optional `init`. Releases run on GitHub (`gh`), GitLab and Gitea (REST APIs), and the repository root is also a composite GitHub Action (`action.yml`, `action/run.sh`).
+`gitversioned` gives a repository one version, taken from its git tags. It resolves that version, stamps it into every Python, Rust, npm, Helm and container manifest with scoped text edits, validates Conventional Commit titles and drives a reviewed release (changelog, release pull request, tag). The command line has five commands: `version`, `check` and `release`, plus `new` for change files and an optional `init`. Releases run on GitHub (`gh`), GitLab and Gitea (REST APIs), and the repository root is also a composite GitHub Action (`action.yml`, `action/run.sh`).
 
 - **Primary Language:** Python 3.10+
 - **Configuration & Build Backend:** Hatch (using `hatchling.build`)

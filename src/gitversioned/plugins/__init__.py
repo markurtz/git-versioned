@@ -29,7 +29,7 @@ from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
 from gitversioned.resolve import Resolved, resolve
-from gitversioned.targets import Change, python_module, render_version_module
+from gitversioned.targets import Stamped, python_module, render_version_module
 
 __all__ = ["build_package", "resolve_for_build"]
 
@@ -51,7 +51,7 @@ def build_package(config: Config, build_root: Path) -> str | None:
 
 def resolve_for_build(
     root: Path | str, *, write: bool = True
-) -> tuple[Resolved, list[Change]]:
+) -> tuple[Resolved, list[Stamped]]:
     """
     Resolve the version for a build and write the generated module.
 
@@ -69,7 +69,7 @@ def resolve_for_build(
     package = build_package(config, build_root)
     template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
-    changes: list[Change] = []
+    changes: list[Stamped] = []
     module = python_module(build_root / "pyproject.toml") if write else None
     if module is not None:
         text = render_version_module(resolved, config)
@@ -81,7 +81,7 @@ def resolve_for_build(
         if old != text:
             write_exact(module, text)
         changes.append(
-            Change(
+            Stamped(
                 path=module.relative_to(build_root).as_posix(),
                 old=None,
                 new=resolved.version.pep440(),

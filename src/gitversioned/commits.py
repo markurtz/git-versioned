@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from gitversioned.errors import ConfigError, NothingToReleaseError
 from gitversioned.git import Commit
@@ -309,4 +309,4 @@ def next_version(
         and version.pre[0] == pre
         and version.release == target
     ]
-    return target.with_parts(pre=(pre, max(numbers, default=0) + 1))
+    return replace(target, pre=(pre, max(numbers, default=0) + 1))

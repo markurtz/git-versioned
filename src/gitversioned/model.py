@@ -31,7 +31,7 @@ Example:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Literal
 
 from gitversioned.errors import ConfigError
@@ -180,27 +180,6 @@ class Version:
         if level == "minor":
             return Version(self.major, self.minor + 1, 0)
         return Version(self.major, self.minor, self.patch + 1)
-
-    def with_parts(
-        self,
-        *,
-        pre: tuple[str, int] | None = None,
-        dev: int | None = None,
-        local: str | None = None,
-        nightly: bool = False,
-        post: int | None = None,
-    ) -> Version:
-        """
-        Return a copy with the variable parts replaced.
-
-        :param pre: Pre-release kind and number.
-        :param dev: Development number.
-        :param local: Local build label.
-        :param nightly: Whether the development number marks a nightly.
-        :param post: Post-release number.
-        :return: The new version.
-        """
-        return replace(self, pre=pre, dev=dev, local=local, nightly=nightly, post=post)
 
     def pep440(self) -> str:
         """

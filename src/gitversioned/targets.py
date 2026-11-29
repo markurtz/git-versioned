@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from gitversioned.resolve import Resolved
 
 __all__ = [
-    "Change",
+    "Stamped",
     "Target",
     "all_targets",
     "discover",
@@ -148,7 +148,7 @@ class Target:
 
 
 @dataclass(frozen=True)
-class Change:
+class Stamped:
     """
     The result of stamping one target.
 
@@ -519,7 +519,7 @@ def stamp(
     package: str | None = None,
     committed_only: bool = False,
     generated_only: bool = False,
-) -> list[Change]:
+) -> list[Stamped]:
     """
     Write the resolved version into every target.
 
@@ -532,7 +532,7 @@ def stamp(
         build backend does.
     :return: One change per target, in discovery order.
     """
-    changes: list[Change] = []
+    changes: list[Stamped] = []
     for target in discover(config, package=package):
         if committed_only and not target.commit:
             continue
@@ -566,7 +566,7 @@ def stamp(
         if changed and not dry_run:
             write_exact(target.path, new_text)
         changes.append(
-            Change(
+            Stamped(
                 relative, old, rendered, diff, target.commit, changed and not dry_run
             )
         )

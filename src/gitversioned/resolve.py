@@ -228,7 +228,7 @@ def _shape(
             build_type=build_type,
         )
     if build_type == "nightly":
-        return target.with_parts(pre=target.pre, dev=number, nightly=True)
+        return replace(target, dev=number, nightly=True)
     local: str | None = None
     if config.local:
         parts = [
@@ -237,7 +237,7 @@ def _shape(
             if part
         ]
         local = ".".join(parts) or None
-    return target.with_parts(pre=target.pre, dev=number, local=local)
+    return replace(target, dev=number, local=local)
 
 
 def _formatted(  # noqa: PLR0913
@@ -296,7 +296,7 @@ def _next_pre(base: Version, known: list[Version]) -> Version:
         and version.pre[0] == kind
         and version.release == base.release
     ]
-    return base.release.with_parts(pre=(kind, max([number, *taken]) + 1))
+    return replace(base.release, pre=(kind, max([number, *taken]) + 1))
 
 
 def resolve(

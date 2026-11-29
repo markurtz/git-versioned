@@ -25,7 +25,7 @@ Example:
     from gitversioned.config import load_config
     from gitversioned.release import plan_release
 
-    plan = plan_release(load_config(), use_github=False)
+    plan = plan_release(load_config(), use_forge=False)
     print(plan.version.pep440(), plan.tag)
     print(plan.section)
 """
@@ -78,7 +78,7 @@ from gitversioned.resolve import (
     resolve,
     tag_name,
 )
-from gitversioned.targets import Change, discover, stamp
+from gitversioned.targets import Stamped, discover, stamp
 
 __all__ = [
     "RELEASE_BRANCH",
@@ -112,7 +112,7 @@ class ReleasePlan:
     :param version: Version to release.
     :param previous: Version of the latest release tag, if any.
     :param tag: Tag the release gets.
-    :param level: Bump level and where it came from, for the report.
+    :param level_note: Bump level and where it came from, for the report.
     :param section: Rendered changelog section.
     :param files: Paths the release changes, relative to the project root.
     :param entries: Changelog entries.
@@ -127,7 +127,7 @@ class ReleasePlan:
     version: Version
     previous: Version | None
     tag: str
-    level: str
+    level_note: str
     section: str
     files: list[str]
     entries: list[Entry] = field(default_factory=list)
@@ -319,7 +319,7 @@ def _post_version(finals: dict[str, Version], last_final: str | None) -> str:
     if last_final is None:
         raise CheckFailedError("a post release needs an earlier final release.")
     latest = finals[last_final]
-    return latest.with_parts(post=(latest.post or 0) + 1).pep440()
+    return replace(latest, post=(latest.post or 0) + 1).pep440()
 
 
 def plan_release(  # noqa: PLR0913, PLR0914
@@ -329,7 +329,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
     bump: str | None = None,
     pre: str | None = None,
     package: str | None = None,
-    use_github: bool = True,
+    use_forge: bool = True,
     post: bool = False,
 ) -> ReleasePlan:
     """
@@ -340,7 +340,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
     :param bump: Level that replaces the one chosen from commits.
     :param pre: Make the release a pre-release of this kind.
     :param package: Package to release instead of the repository.
-    :param use_github: Read pull request titles, bodies and labels from the
+    :param use_forge: Read pull request titles, bodies and labels from the
         forge when it is reachable.
     :param post: Release the next post release of the latest final release.
     :return: The plan.
@@ -365,7 +365,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
         merged[last_final] if last_final else None, path=scope_path, exclude=excluded
     )
     changes = change_commits(config, scope)
-    requests = _pull_requests(forge if use_github else None, since_final)
+    requests = _pull_requests(forge if use_forge else None, since_final)
     if post:
         version = _post_version(finals, last_final)
     # Labels on every pull request since the last final release count, so a
@@ -421,7 +421,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
         version=target,
         previous=resolved.base,
         tag=name,
-        level=level,
+        level_note=level,
         section=render_section(
             target,
             entries,
@@ -478,7 +478,7 @@ def write_release(config: Config, plan: ReleasePlan) -> list[str]:
     resolved = Resolved(
         version=plan.version, type="release", source="release", tag=plan.tag
     )
-    changes: list[Change] = stamp(
+    changes: list[Stamped] = stamp(
         config, resolved, package=plan.package, committed_only=True
     )
     changed += [change.path for change in changes if change.written]

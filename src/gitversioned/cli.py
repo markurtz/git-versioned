@@ -71,7 +71,7 @@ from gitversioned.release import (
 )
 from gitversioned.resolve import Resolved, resolve
 from gitversioned.scaffold import scaffold
-from gitversioned.targets import Change, stamp
+from gitversioned.targets import Stamped, stamp
 
 __all__ = ["app", "main"]
 
@@ -347,7 +347,7 @@ def version_command(
 
 
 def _version_json(
-    resolved: Resolved, spelling: str, changes: list[Change]
+    resolved: Resolved, spelling: str, changes: list[Stamped]
 ) -> dict[str, Any]:
     """Build the JSON document for the version command."""
     shown = resolved.version
@@ -375,7 +375,7 @@ def _version_json(
     }
 
 
-def _print_changes(changes: list[Change], dry_run: bool) -> None:
+def _print_changes(changes: list[Stamped], dry_run: bool) -> None:
     """Print what stamping did, or the diffs for a dry run."""
     if dry_run:
         for change in changes:
@@ -623,7 +623,7 @@ def release_command(  # noqa: PLR0913
                 "semver": plan.version.semver(),
                 "previous": plan.previous.pep440() if plan.previous else None,
                 "tag": plan.tag,
-                "level": plan.level,
+                "level": plan.level_note,
                 "files": plan.files,
                 "changed": changed,
                 "changes": plan.consumed,
@@ -632,7 +632,7 @@ def release_command(  # noqa: PLR0913
             }
         )
         return
-    say(f"release   {plan.version.pep440()}  ({plan.level})")
+    say(f"release   {plan.version.pep440()}  ({plan.level_note})")
     say(f"tag       {plan.tag}")
     say(f"files     {', '.join(plan.files) or 'none'}")
     say("")

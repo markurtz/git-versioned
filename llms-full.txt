@@ -1906,7 +1906,7 @@ from gitversioned.release import (
 )
 from gitversioned.resolve import Resolved, resolve
 from gitversioned.scaffold import scaffold
-from gitversioned.targets import Change, stamp
+from gitversioned.targets import Stamped, stamp
 
 __all__ = ["app", "main"]
 
@@ -2182,7 +2182,7 @@ def version_command(
 
 
 def _version_json(
-    resolved: Resolved, spelling: str, changes: list[Change]
+    resolved: Resolved, spelling: str, changes: list[Stamped]
 ) -> dict[str, Any]:
     """Build the JSON document for the version command."""
     shown = resolved.version
@@ -2210,7 +2210,7 @@ def _version_json(
     }
 
 
-def _print_changes(changes: list[Change], dry_run: bool) -> None:
+def _print_changes(changes: list[Stamped], dry_run: bool) -> None:
     """Print what stamping did, or the diffs for a dry run."""
     if dry_run:
         for change in changes:
@@ -2458,7 +2458,7 @@ def release_command(  # noqa: PLR0913
                 "semver": plan.version.semver(),
                 "previous": plan.previous.pep440() if plan.previous else None,
                 "tag": plan.tag,
-                "level": plan.level,
+                "level": plan.level_note,
                 "files": plan.files,
                 "changed": changed,
                 "changes": plan.consumed,
@@ -2467,7 +2467,7 @@ def release_command(  # noqa: PLR0913
             }
         )
         return
-    say(f"release   {plan.version.pep440()}  ({plan.level})")
+    say(f"release   {plan.version.pep440()}  ({plan.level_note})")
     say(f"tag       {plan.tag}")
     say(f"files     {', '.join(plan.files) or 'none'}")
     say("")
@@ -2691,7 +2691,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from gitversioned.errors import ConfigError, NothingToReleaseError
 from gitversioned.git import Commit
@@ -2967,7 +2967,7 @@ def next_version(
         and version.pre[0] == pre
         and version.release == target
     ]
-    return target.with_parts(pre=(pre, max(numbers, default=0) + 1))
+    return replace(target, pre=(pre, max(numbers, default=0) + 1))
 ```
 
 ## File: src/gitversioned/compat.py
@@ -5431,7 +5431,7 @@ Example:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Literal
 
 from gitversioned.errors import ConfigError
@@ -5580,27 +5580,6 @@ class Version:
         if level == "minor":
             return Version(self.major, self.minor + 1, 0)
         return Version(self.major, self.minor, self.patch + 1)
-
-    def with_parts(
-        self,
-        *,
-        pre: tuple[str, int] | None = None,
-        dev: int | None = None,
-        local: str | None = None,
-        nightly: bool = False,
-        post: int | None = None,
-    ) -> Version:
-        """
-        Return a copy with the variable parts replaced.
-
-        :param pre: Pre-release kind and number.
-        :param dev: Development number.
-        :param local: Local build label.
-        :param nightly: Whether the development number marks a nightly.
-        :param post: Post-release number.
-        :return: The new version.
-        """
-        return replace(self, pre=pre, dev=dev, local=local, nightly=nightly, post=post)
 
     def pep440(self) -> str:
         """
@@ -5963,7 +5942,7 @@ Example:
     from gitversioned.config import load_config
     from gitversioned.release import plan_release
 
-    plan = plan_release(load_config(), use_github=False)
+    plan = plan_release(load_config(), use_forge=False)
     print(plan.version.pep440(), plan.tag)
     print(plan.section)
 """
@@ -6016,7 +5995,7 @@ from gitversioned.resolve import (
     resolve,
     tag_name,
 )
-from gitversioned.targets import Change, discover, stamp
+from gitversioned.targets import Stamped, discover, stamp
 
 __all__ = [
     "RELEASE_BRANCH",
@@ -6050,7 +6029,7 @@ class ReleasePlan:
     :param version: Version to release.
     :param previous: Version of the latest release tag, if any.
     :param tag: Tag the release gets.
-    :param level: Bump level and where it came from, for the report.
+    :param level_note: Bump level and where it came from, for the report.
     :param section: Rendered changelog section.
     :param files: Paths the release changes, relative to the project root.
     :param entries: Changelog entries.
@@ -6065,7 +6044,7 @@ class ReleasePlan:
     version: Version
     previous: Version | None
     tag: str
-    level: str
+    level_note: str
     section: str
     files: list[str]
     entries: list[Entry] = field(default_factory=list)
@@ -6257,7 +6236,7 @@ def _post_version(finals: dict[str, Version], last_final: str | None) -> str:
     if last_final is None:
         raise CheckFailedError("a post release needs an earlier final release.")
     latest = finals[last_final]
-    return latest.with_parts(post=(latest.post or 0) + 1).pep440()
+    return replace(latest, post=(latest.post or 0) + 1).pep440()
 
 
 def plan_release(  # noqa: PLR0913, PLR0914
@@ -6267,7 +6246,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
     bump: str | None = None,
     pre: str | None = None,
     package: str | None = None,
-    use_github: bool = True,
+    use_forge: bool = True,
     post: bool = False,
 ) -> ReleasePlan:
     """
@@ -6278,7 +6257,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
     :param bump: Level that replaces the one chosen from commits.
     :param pre: Make the release a pre-release of this kind.
     :param package: Package to release instead of the repository.
-    :param use_github: Read pull request titles, bodies and labels from the
+    :param use_forge: Read pull request titles, bodies and labels from the
         forge when it is reachable.
     :param post: Release the next post release of the latest final release.
     :return: The plan.
@@ -6303,7 +6282,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
         merged[last_final] if last_final else None, path=scope_path, exclude=excluded
     )
     changes = change_commits(config, scope)
-    requests = _pull_requests(forge if use_github else None, since_final)
+    requests = _pull_requests(forge if use_forge else None, since_final)
     if post:
         version = _post_version(finals, last_final)
     # Labels on every pull request since the last final release count, so a
@@ -6359,7 +6338,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
         version=target,
         previous=resolved.base,
         tag=name,
-        level=level,
+        level_note=level,
         section=render_section(
             target,
             entries,
@@ -6416,7 +6395,7 @@ def write_release(config: Config, plan: ReleasePlan) -> list[str]:
     resolved = Resolved(
         version=plan.version, type="release", source="release", tag=plan.tag
     )
-    changes: list[Change] = stamp(
+    changes: list[Stamped] = stamp(
         config, resolved, package=plan.package, committed_only=True
     )
     changed += [change.path for change in changes if change.written]
@@ -6920,7 +6899,7 @@ def _shape(
             build_type=build_type,
         )
     if build_type == "nightly":
-        return target.with_parts(pre=target.pre, dev=number, nightly=True)
+        return replace(target, dev=number, nightly=True)
     local: str | None = None
     if config.local:
         parts = [
@@ -6929,7 +6908,7 @@ def _shape(
             if part
         ]
         local = ".".join(parts) or None
-    return target.with_parts(pre=target.pre, dev=number, local=local)
+    return replace(target, dev=number, local=local)
 
 
 def _formatted(  # noqa: PLR0913
@@ -6988,7 +6967,7 @@ def _next_pre(base: Version, known: list[Version]) -> Version:
         and version.pre[0] == kind
         and version.release == base.release
     ]
-    return base.release.with_parts(pre=(kind, max([number, *taken]) + 1))
+    return replace(base.release, pre=(kind, max([number, *taken]) + 1))
 
 
 def resolve(
@@ -7469,7 +7448,7 @@ if TYPE_CHECKING:
     from gitversioned.resolve import Resolved
 
 __all__ = [
-    "Change",
+    "Stamped",
     "Target",
     "all_targets",
     "discover",
@@ -7562,7 +7541,7 @@ class Target:
 
 
 @dataclass(frozen=True)
-class Change:
+class Stamped:
     """
     The result of stamping one target.
 
@@ -7933,7 +7912,7 @@ def stamp(
     package: str | None = None,
     committed_only: bool = False,
     generated_only: bool = False,
-) -> list[Change]:
+) -> list[Stamped]:
     """
     Write the resolved version into every target.
 
@@ -7946,7 +7925,7 @@ def stamp(
         build backend does.
     :return: One change per target, in discovery order.
     """
-    changes: list[Change] = []
+    changes: list[Stamped] = []
     for target in discover(config, package=package):
         if committed_only and not target.commit:
             continue
@@ -7980,7 +7959,7 @@ def stamp(
         if changed and not dry_run:
             write_exact(target.path, new_text)
         changes.append(
-            Change(
+            Stamped(
                 relative, old, rendered, diff, target.commit, changed and not dry_run
             )
         )
@@ -8095,7 +8074,7 @@ from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
 from gitversioned.resolve import Resolved, resolve
-from gitversioned.targets import Change, python_module, render_version_module
+from gitversioned.targets import Stamped, python_module, render_version_module
 
 __all__ = ["build_package", "resolve_for_build"]
 
@@ -8117,7 +8096,7 @@ def build_package(config: Config, build_root: Path) -> str | None:
 
 def resolve_for_build(
     root: Path | str, *, write: bool = True
-) -> tuple[Resolved, list[Change]]:
+) -> tuple[Resolved, list[Stamped]]:
     """
     Resolve the version for a build and write the generated module.
 
@@ -8135,7 +8114,7 @@ def resolve_for_build(
     package = build_package(config, build_root)
     template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
-    changes: list[Change] = []
+    changes: list[Stamped] = []
     module = python_module(build_root / "pyproject.toml") if write else None
     if module is not None:
         text = render_version_module(resolved, config)
@@ -8147,7 +8126,7 @@ def resolve_for_build(
         if old != text:
             write_exact(module, text)
         changes.append(
-            Change(
+            Stamped(
                 path=module.relative_to(build_root).as_posix(),
                 old=None,
                 new=resolved.version.pep440(),
@@ -8519,14 +8498,17 @@ ______________________________________________________________________
 
 GitVersioned gives a repository one version, taken from its git tags, and keeps
 every manifest in step with it. It covers the whole path from a commit to a
-published release with three commands, plus `new` for hand-written changelog
-entries.
+published release with five commands: `version`, `check` and `release` do the
+work, `new` records a hand-written changelog entry and `init` is an optional
+setup step.
 
 | Command                | Job                                                                     |
 | ---------------------- | ----------------------------------------------------------------------- |
 | `gitversioned version` | Print the version, print the next one, or stamp it into every manifest. |
 | `gitversioned check`   | Validate the setup, a pull request title, a commit range or a tag.      |
 | `gitversioned release` | Plan a release, open the release pull request, tag and publish it.      |
+| `gitversioned new`     | Record a change: a change file, or a commit with a checked title.       |
+| `gitversioned init`    | Optional: add the archive file and wire up the build backend.           |
 
 ### Why GitVersioned?
 
@@ -8712,7 +8694,7 @@ the **[Configuration Guide](https://github.com/markurtz/git-versioned/blob/main/
   the logic; `plugins/` holds the Hatchling, setuptools and Maturin backends.
 - `tests/`: `unit/`, `integration/` and `e2e/`, with one end-to-end class per
   user story.
-- `examples/`: 22 runnable projects, from a zero-config Hatchling package to
+- `examples/`: 29 runnable projects, from a zero-config Hatchling package to
   GitHub Actions workflows and template renders; each README is its test.
 - `docs/`: the documentation site.
 - `.github/workflows/`: the CI/CD pipelines.
@@ -9144,7 +9126,7 @@ for change in stamp(config, resolve(config), dry_run=True):
     print(change.path, change.old, "->", change.new)
 ```
 
-Each `Change` has `path`, `old`, `new`, `diff`, `commit` and `written`.
+Each `Stamped` has `path`, `old`, `new`, `diff`, `commit` and `written`.
 
 ## Plan a release
 
@@ -9154,11 +9136,11 @@ Each `Change` has `path`, `old`, `new`, `diff`, `commit` and `written`.
 from gitversioned import NothingToReleaseError, load_config, plan_release
 
 try:
-    plan = plan_release(load_config(), use_github=False)
+    plan = plan_release(load_config(), use_forge=False)
 except NothingToReleaseError:
     print("nothing to release")
 else:
-    print(plan.version.pep440(), plan.tag, plan.level)
+    print(plan.version.pep440(), plan.tag, plan.level_note)
     print(plan.section)  # the changelog section, as Markdown
 ```
 
@@ -9222,8 +9204,8 @@ configure_logging(1)  # -1 errors only, 0 warnings, 1 info, 2 debug
 ````markdown
 # Command Line Guide
 
-`gitversioned` has three commands, one per job: `version`, `check` and
-`release`. `new` records a change for the changelog, and `init` is an optional
+`gitversioned` has five commands. `version`, `check` and `release` do one job
+each, `new` records a change for the changelog, and `init` is an optional
 setup step.
 
 | Command   | Job                                                                |
@@ -10311,7 +10293,7 @@ Task-oriented guides for `gitversioned`. Unlike [Getting Started](../getting-sta
 
 ______________________________________________________________________
 
-The three commands, `version`, `check` and `release`, and `new`, with real output for every pathway.
+The five commands, `version`, `check`, `release`, `new` and `init`, with real output for every pathway.
 
 [:octicons-arrow-right-24: CLI Guide](cli.md)
 

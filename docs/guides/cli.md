@@ -1,7 +1,7 @@
 # Command Line Guide
 
-`gitversioned` has three commands, one per job: `version`, `check` and
-`release`. `new` records a change for the changelog, and `init` is an optional
+`gitversioned` has five commands. `version`, `check` and `release` do one job
+each, `new` records a change for the changelog, and `init` is an optional
 setup step.
 
 | Command   | Job                                                                |

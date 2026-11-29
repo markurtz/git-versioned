@@ -63,14 +63,17 @@ ______________________________________________________________________
 
 GitVersioned gives a repository one version, taken from its git tags, and keeps
 every manifest in step with it. It covers the whole path from a commit to a
-published release with three commands, plus `new` for hand-written changelog
-entries.
+published release with five commands: `version`, `check` and `release` do the
+work, `new` records a hand-written changelog entry and `init` is an optional
+setup step.
 
 | Command                | Job                                                                     |
 | ---------------------- | ----------------------------------------------------------------------- |
 | `gitversioned version` | Print the version, print the next one, or stamp it into every manifest. |
 | `gitversioned check`   | Validate the setup, a pull request title, a commit range or a tag.      |
 | `gitversioned release` | Plan a release, open the release pull request, tag and publish it.      |
+| `gitversioned new`     | Record a change: a change file, or a commit with a checked title.       |
+| `gitversioned init`    | Optional: add the archive file and wire up the build backend.           |
 
 ### Why GitVersioned?
 
@@ -256,7 +259,7 @@ the **[Configuration Guide](https://github.com/markurtz/git-versioned/blob/main/
   the logic; `plugins/` holds the Hatchling, setuptools and Maturin backends.
 - `tests/`: `unit/`, `integration/` and `e2e/`, with one end-to-end class per
   user story.
-- `examples/`: 22 runnable projects, from a zero-config Hatchling package to
+- `examples/`: 29 runnable projects, from a zero-config Hatchling package to
   GitHub Actions workflows and template renders; each README is its test.
 - `docs/`: the documentation site.
 - `.github/workflows/`: the CI/CD pipelines.

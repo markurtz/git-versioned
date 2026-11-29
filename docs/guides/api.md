@@ -57,7 +57,7 @@ for change in stamp(config, resolve(config), dry_run=True):
     print(change.path, change.old, "->", change.new)
 ```
 
-Each `Change` has `path`, `old`, `new`, `diff`, `commit` and `written`.
+Each `Stamped` has `path`, `old`, `new`, `diff`, `commit` and `written`.
 
 ## Plan a release
 
@@ -67,11 +67,11 @@ Each `Change` has `path`, `old`, `new`, `diff`, `commit` and `written`.
 from gitversioned import NothingToReleaseError, load_config, plan_release
 
 try:
-    plan = plan_release(load_config(), use_github=False)
+    plan = plan_release(load_config(), use_forge=False)
 except NothingToReleaseError:
     print("nothing to release")
 else:
-    print(plan.version.pep440(), plan.tag, plan.level)
+    print(plan.version.pep440(), plan.tag, plan.level_note)
     print(plan.section)  # the changelog section, as Markdown
 ```
 
