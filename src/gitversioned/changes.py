@@ -53,13 +53,26 @@ from gitversioned.model import LevelName
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
-
 __all__ = ["Change", "change_commits", "read_changes", "write_change"]
 
-_FRONT_RE = re.compile(r"\A---[ \t]*\n(?P<front>.*?)\n---[ \t]*\n(?P<body>.*)\Z", re.S)
+_FRONT_RE: Annotated[
+    re.Pattern[str], "The front matter block and the body of a change file"
+] = re.compile(r"\A---[ \t]*\n(?P<front>.*?)\n---[ \t]*\n(?P<body>.*)\Z", re.S)
+
+
 _SLUG_LENGTH: Annotated[int, "Longest slug in a change file name"] = 40
-_KEYS = ("type", "scope", "bump", "breaking", "package")
-_BUMPS = get_args(LevelName)
+
+
+_KEYS: Annotated[tuple[str, ...], "Keys a change file may set"] = (
+    "type",
+    "scope",
+    "bump",
+    "breaking",
+    "package",
+)
+
+
+_BUMPS: Annotated[tuple[str, ...], "Values the bump key takes"] = get_args(LevelName)
 
 
 @dataclass(frozen=True)
@@ -94,52 +107,13 @@ class Change:
         return f"{self.type}{scope}{mark}: {self.text}"
 
 
-def _parse(path: Path, relative: str) -> Change:
-    """Read one change file."""
-    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    match = _FRONT_RE.match(text)
-    if match is None:
-        raise ConfigError(
-            f"{relative}: a change file starts with a --- block holding `type`."
-        )
-    data: dict[str, str] = {}
-    for line in match["front"].splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        key, sep, value = line.partition(":")
-        key = key.strip()
-        if not sep or key not in _KEYS:
-            raise ConfigError(
-                f"{relative}: unknown line {line.strip()!r}. Keys: {', '.join(_KEYS)}."
-            )
-        data[key] = value.split(" #", 1)[0].strip().strip("\"'")
-    body = " ".join(match["body"].split())
-    if not data.get("type"):
-        raise ConfigError(f"{relative}: `type` is required, such as type: feat.")
-    if not body:
-        raise ConfigError(f"{relative}: the entry text after the --- block is empty.")
-    bump = data.get("bump") or None
-    if bump is not None and bump not in _BUMPS:
-        raise ConfigError(f"{relative}: bump must be one of {', '.join(_BUMPS)}.")
-    level = cast("LevelName | None", bump)
-    return Change(
-        path=relative,
-        type=data["type"].lower(),
-        scope=data.get("scope") or None,
-        text=body,
-        bump=level,
-        breaking=data.get("breaking", "").lower() in ("true", "yes", "1"),
-        package=data.get("package") or None,
-    )
-
-
 def read_changes(config: Config, package: str | None = None) -> list[Change]:
     """
     Read the change files that belong to the repository or one package.
 
     :param config: The loaded configuration.
     :param package: Package with its own tag, or ``None`` for the repository.
-    :return: Changes in file name order.
+    :returns: Changes in file name order.
     :raises ConfigError: If a change file is malformed or names an unknown
         package.
     """
@@ -172,7 +146,7 @@ def change_commits(config: Config, path_scope: str | None = None) -> list[Change
 
     :param config: The loaded configuration.
     :param path_scope: Folder of the package being versioned, if any.
-    :return: One entry per change file.
+    :returns: One entry per change file.
     """
     package = next(
         (
@@ -210,7 +184,7 @@ def write_change(
     :param breaking: Mark the change as breaking.
     :param bump: Level that replaces the type's.
     :param package: Package the change belongs to.
-    :return: The new file.
+    :returns: The new file.
     """
     folder = config.root / config.changes
     folder.mkdir(parents=True, exist_ok=True)
@@ -235,3 +209,42 @@ def write_change(
     lines += ["---", text.strip(), ""]
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
+
+
+def _parse(path: Path, relative: str) -> Change:
+    # Read one change file.
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    match = _FRONT_RE.match(text)
+    if match is None:
+        raise ConfigError(
+            f"{relative}: a change file starts with a --- block holding `type`."
+        )
+    data: dict[str, str] = {}
+    for line in match["front"].splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, value = line.partition(":")
+        key = key.strip()
+        if not sep or key not in _KEYS:
+            raise ConfigError(
+                f"{relative}: unknown line {line.strip()!r}. Keys: {', '.join(_KEYS)}."
+            )
+        data[key] = value.split(" #", 1)[0].strip().strip("\"'")
+    body = " ".join(match["body"].split())
+    if not data.get("type"):
+        raise ConfigError(f"{relative}: `type` is required, such as type: feat.")
+    if not body:
+        raise ConfigError(f"{relative}: the entry text after the --- block is empty.")
+    bump = data.get("bump") or None
+    if bump is not None and bump not in _BUMPS:
+        raise ConfigError(f"{relative}: bump must be one of {', '.join(_BUMPS)}.")
+    level = cast("LevelName | None", bump)
+    return Change(
+        path=relative,
+        type=data["type"].lower(),
+        scope=data.get("scope") or None,
+        text=body,
+        bump=level,
+        breaking=data.get("breaking", "").lower() in ("true", "yes", "1"),
+        package=data.get("package") or None,
+    )

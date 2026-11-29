@@ -29,6 +29,7 @@ Example:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
 from gitversioned import git
 from gitversioned.compat import tomllib
@@ -38,20 +39,19 @@ from gitversioned.targets import requires_gitversioned
 
 __all__ = ["ARCHIVE_TEMPLATE", "scaffold"]
 
-ARCHIVE_TEMPLATE = (
+ARCHIVE_TEMPLATE: Annotated[
+    str, "Content of the archive file before git fills it in"
+] = (
     "node: $Format:%H$\n"
     "node-date: $Format:%cI$\n"
     "describe-name: $Format:%(describe:tags=true,match=*[0-9]*)$\n"
     "ref-names: $Format:%D$\n"
 )
-_ATTRIBUTE_LINE = f"{git.ARCHIVE_FILE}  export-subst\n"
 
 
-def _append(path: Path, text: str) -> None:
-    """Append text to a file, adding a newline first when the file lacks one."""
-    old = path.read_text(encoding="utf-8") if path.is_file() else ""
-    joiner = "" if not old or old.endswith("\n") else "\n"
-    write_exact(path, old + joiner + text)
+_ATTRIBUTE_LINE: Annotated[str, "The .gitattributes line that makes git fill it in"] = (
+    f"{git.ARCHIVE_FILE}  export-subst\n"
+)
 
 
 def scaffold(config: Config) -> list[tuple[str, str, str]]:
@@ -59,7 +59,7 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
     Set up the files a repository needs for versions to survive without git.
 
     :param config: The loaded configuration.
-    :return: One ``(action, path, detail)`` row per step, where the action is
+    :returns: One ``(action, path, detail)`` row per step, where the action is
         ``wrote``, ``edit``, ``ok`` or ``todo`` for a change left to the user.
     """
     actions: list[tuple[str, str, str]] = []
@@ -111,6 +111,13 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
                 )
             )
     return actions
+
+
+def _append(path: Path, text: str) -> None:
+    # Append text to a file, adding a newline first when the file lacks one.
+    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    joiner = "" if not old or old.endswith("\n") else "\n"
+    write_exact(path, old + joiner + text)
 
 
 def _requires(text: str) -> bool:

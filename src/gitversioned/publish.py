@@ -53,7 +53,6 @@ from gitversioned.targets import PRIVATE_CLASSIFIER
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
-
 __all__ = ["Published", "publish", "registries", "semver_breaks"]
 
 
@@ -72,47 +71,13 @@ class Published:
     dry_run: bool = False
 
 
-def _folder(config: Config, package: str | None) -> Path:
-    """The folder a release of the repository or a package publishes from."""
-    if package is None:
-        return config.root
-    return config.root / config.packages[package].path
-
-
-def _python_public(folder: Path) -> bool:
-    """True when the folder holds a Python project meant for PyPI."""
-    path = folder / "pyproject.toml"
-    if not path.is_file():
-        return False
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError:
-        return False
-    project = data.get("project")
-    return isinstance(project, dict) and PRIVATE_CLASSIFIER not in project.get(
-        "classifiers", []
-    )
-
-
-def _npm_manifest(folder: Path) -> dict[str, object] | None:
-    """Read ``package.json``, or ``None``."""
-    path = folder / "package.json"
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def registries(config: Config, package: str | None = None) -> list[str]:
     """
     Name the registries a release publishes to.
 
     :param config: The loaded configuration.
     :param package: Package being released, or ``None``.
-    :return: ``pypi``, ``crates`` and ``npm``, in that order, as configured or
+    :returns: ``pypi``, ``crates`` and ``npm``, in that order, as configured or
         as the manifests at the release's folder suggest.
     """
     if config.publish is not None:
@@ -131,70 +96,6 @@ def registries(config: Config, package: str | None = None) -> list[str]:
     return found
 
 
-def _run(command: list[str], cwd: Path, *, what: str) -> None:
-    """Run one tool, failing with its output when it fails."""
-    logger.info("running {}", " ".join(command))
-    done = environment.run(command, cwd)
-    if done is None:
-        raise EnvironmentProblemError(f"{what} needs `{command[0]}` on PATH.")
-    if done.returncode != 0:
-        detail = (done.stderr or done.stdout).strip().splitlines()[-5:]
-        raise CheckFailedError(
-            f"`{' '.join(command)}` failed ({done.returncode}): " + " ".join(detail)
-        )
-
-
-def _pypi(folder: Path, dry_run: bool) -> tuple[list[list[str]], list[Path]]:
-    """Build the sdist and wheel, then upload them."""
-    dist = folder / "dist"
-    shutil.rmtree(dist, ignore_errors=True)
-    has_uv = shutil.which("uv") is not None
-    build = (
-        ["uv", "build", "--out-dir", "dist"]
-        if has_uv
-        else [sys.executable, "-m", "build", "--outdir", "dist"]
-    )
-    commands = [build]
-    _run(build, folder, what="publishing to PyPI")
-    files = sorted(
-        path
-        for pattern in ("*.whl", "*.tar.gz", "*.zip")
-        for path in (dist.glob(pattern) if dist.is_dir() else [])
-    )
-    names = [path.relative_to(folder).as_posix() for path in files]
-    if has_uv:
-        upload = ["uv", "publish", *(["--dry-run"] if dry_run else []), *names]
-    elif dry_run:
-        upload = [sys.executable, "-m", "twine", "check", *names]
-    else:
-        upload = [sys.executable, "-m", "twine", "upload", *names]
-    commands.append(upload)
-    _run(upload, folder, what="publishing to PyPI")
-    return commands, files
-
-
-def _crates(folder: Path, dry_run: bool) -> list[list[str]]:
-    """Publish every crate of the workspace in dependency order."""
-    command = ["cargo", "publish", "--workspace", "--locked"]
-    command += ["--dry-run"] if dry_run else []
-    _run(command, folder, what="publishing to crates.io")
-    return [command]
-
-
-def _npm(folder: Path, dry_run: bool, prerelease: bool) -> list[list[str]]:
-    """Publish the package, or the workspace packages, to npm."""
-    manifest = _npm_manifest(folder) or {}
-    command = ["npm", "publish"]
-    if manifest.get("workspaces"):
-        command += ["--workspaces"]
-        if not manifest.get("private"):
-            command += ["--include-workspace-root"]
-    command += ["--tag", "next"] if prerelease else []
-    command += ["--dry-run"] if dry_run else []
-    _run(command, folder, what="publishing to npm")
-    return [command]
-
-
 def publish(
     config: Config,
     *,
@@ -209,7 +110,7 @@ def publish(
     :param package: Package being released, or ``None``.
     :param prerelease: The release is a pre-release (npm gets ``--tag next``).
     :param dry_run: Run each tool's dry run instead of uploading.
-    :return: What ran and the built files.
+    :returns: What ran and the built files.
     :raises EnvironmentProblemError: If a tool is missing.
     :raises CheckFailedError: If a tool fails or there is nothing to publish.
     """
@@ -244,7 +145,7 @@ def semver_breaks(config: Config, baseline: str) -> bool:
 
     :param config: The loaded configuration.
     :param baseline: Tag of the release to compare with.
-    :return: True when the public API changed in a breaking way.
+    :returns: True when the public API changed in a breaking way.
     :raises EnvironmentProblemError: If ``cargo semver-checks`` is not
         installed.
     """
@@ -270,3 +171,101 @@ def semver_breaks(config: Config, baseline: str) -> bool:
         return True
     detail = " ".join(output.strip().splitlines()[-3:])
     raise CheckFailedError(f"cargo semver-checks failed: {detail}")
+
+
+def _folder(config: Config, package: str | None) -> Path:
+    # The folder a release of the repository or a package publishes from.
+    if package is None:
+        return config.root
+    return config.root / config.packages[package].path
+
+
+def _python_public(folder: Path) -> bool:
+    # True when the folder holds a Python project meant for PyPI.
+    path = folder / "pyproject.toml"
+    if not path.is_file():
+        return False
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return False
+    project = data.get("project")
+    return isinstance(project, dict) and PRIVATE_CLASSIFIER not in project.get(
+        "classifiers", []
+    )
+
+
+def _npm_manifest(folder: Path) -> dict[str, object] | None:
+    # Read ``package.json``, or ``None``.
+    path = folder / "package.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _run(command: list[str], cwd: Path, *, what: str) -> None:
+    # Run one tool, failing with its output when it fails.
+    logger.info("running {}", " ".join(command))
+    done = environment.run(command, cwd)
+    if done is None:
+        raise EnvironmentProblemError(f"{what} needs `{command[0]}` on PATH.")
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip().splitlines()[-5:]
+        raise CheckFailedError(
+            f"`{' '.join(command)}` failed ({done.returncode}): " + " ".join(detail)
+        )
+
+
+def _pypi(folder: Path, dry_run: bool) -> tuple[list[list[str]], list[Path]]:
+    # Build the sdist and wheel, then upload them.
+    dist = folder / "dist"
+    shutil.rmtree(dist, ignore_errors=True)
+    has_uv = shutil.which("uv") is not None
+    build = (
+        ["uv", "build", "--out-dir", "dist"]
+        if has_uv
+        else [sys.executable, "-m", "build", "--outdir", "dist"]
+    )
+    commands = [build]
+    _run(build, folder, what="publishing to PyPI")
+    files = sorted(
+        path
+        for pattern in ("*.whl", "*.tar.gz", "*.zip")
+        for path in (dist.glob(pattern) if dist.is_dir() else [])
+    )
+    names = [path.relative_to(folder).as_posix() for path in files]
+    if has_uv:
+        upload = ["uv", "publish", *(["--dry-run"] if dry_run else []), *names]
+    elif dry_run:
+        upload = [sys.executable, "-m", "twine", "check", *names]
+    else:
+        upload = [sys.executable, "-m", "twine", "upload", *names]
+    commands.append(upload)
+    _run(upload, folder, what="publishing to PyPI")
+    return commands, files
+
+
+def _crates(folder: Path, dry_run: bool) -> list[list[str]]:
+    # Publish every crate of the workspace in dependency order.
+    command = ["cargo", "publish", "--workspace", "--locked"]
+    command += ["--dry-run"] if dry_run else []
+    _run(command, folder, what="publishing to crates.io")
+    return [command]
+
+
+def _npm(folder: Path, dry_run: bool, prerelease: bool) -> list[list[str]]:
+    # Publish the package, or the workspace packages, to npm.
+    manifest = _npm_manifest(folder) or {}
+    command = ["npm", "publish"]
+    if manifest.get("workspaces"):
+        command += ["--workspaces"]
+        if not manifest.get("private"):
+            command += ["--include-workspace-root"]
+    command += ["--tag", "next"] if prerelease else []
+    command += ["--dry-run"] if dry_run else []
+    _run(command, folder, what="publishing to npm")
+    return [command]

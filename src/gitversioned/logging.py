@@ -32,16 +32,23 @@ from __future__ import annotations
 
 import contextlib
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from loguru import logger
 
 if TYPE_CHECKING:
     from loguru import Message
-
 __all__ = ["configure_build_logging", "configure_logging"]
 
-_LEVELS = {-1: "ERROR", 0: "WARNING", 1: "INFO", 2: "DEBUG"}
+_LEVELS: Annotated[dict[int, str], "Log level per verbosity"] = {
+    -1: "ERROR",
+    0: "WARNING",
+    1: "INFO",
+    2: "DEBUG",
+}
+
+
+_build_handler: list[int] = []
 
 
 def configure_logging(verbosity: int = 0) -> None:
@@ -62,9 +69,6 @@ def configure_logging(verbosity: int = 0) -> None:
         format="<level>{level: <7}</level> {message}",
         colorize=False,
     )
-
-
-_build_handler: list[int] = []
 
 
 def configure_build_logging() -> None:
@@ -91,5 +95,5 @@ def configure_build_logging() -> None:
 
 
 def _to_stderr(message: Message) -> None:
-    """Write one formatted log message to the current standard error."""
+    # Write one formatted log message to the current standard error.
     sys.stderr.write(message)

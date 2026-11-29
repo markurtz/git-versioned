@@ -53,7 +53,6 @@ from gitversioned.model import Standard
 
 if TYPE_CHECKING:
     from gitversioned.resolve import Resolved
-
 __all__ = [
     "PRIVATE_CLASSIFIER",
     "Stamped",
@@ -72,31 +71,40 @@ PRIVATE_CLASSIFIER: Annotated[
     str, "Trove classifier of a Python project that is never uploaded"
 ] = "Private :: Do Not Upload"
 
+
 _REQUIREMENT: Annotated[re.Pattern[str], "A requirement on gitversioned"] = re.compile(
     r"^gitversioned\b"
 )
+
+
 _MODULE_VERSION: Annotated[
     re.Pattern[str], "The version assignment of a generated module"
 ] = re.compile(
     r"""(?m)^__version__\s*=\s*(?:version\s*=\s*)?["'](?P<version>[^"']+)["']"""
 )
-_SKIP_DIRS = {
-    "node_modules",
-    "target",
-    ".venv",
-    "venv",
-    "dist",
-    "build",
-    ".git",
-    "site",
-    "examples",
-    "tests",
-    "test",
-    "testdata",
-    "fixtures",
-    "vendor",
-    "third_party",
-}
+
+
+_SKIP_DIRS: Annotated[frozenset[str], "Folder names discovery never looks inside"] = (
+    frozenset(
+        {
+            "node_modules",
+            "target",
+            ".venv",
+            "venv",
+            "dist",
+            "build",
+            ".git",
+            "site",
+            "examples",
+            "tests",
+            "test",
+            "testdata",
+            "fixtures",
+            "vendor",
+            "third_party",
+        }
+    )
+)
 
 
 @dataclass
@@ -124,7 +132,7 @@ class Target:
         Read the version the file holds now.
 
         :param text: File content.
-        :return: The first version value found, or ``None``.
+        :returns: The first version value found, or ``None``.
         """
         for span in self.locate(text):
             if span.kind == "version":
@@ -137,7 +145,7 @@ class Target:
 
         :param text: File content.
         :param values: Replacement per span kind.
-        :return: The new content.
+        :returns: The new content.
         """
         for span in sorted(
             self.locate(text), key=lambda item: item.start, reverse=True
@@ -181,15 +189,6 @@ class Stamped:
     diff: str
     commit: bool
     written: bool
-
-
-def _by_name(path: Path) -> Target | None:
-    """Build the target for a file recognised by its name."""
-    found = locators.for_file(path)
-    if found is None:
-        return None
-    kind, standard, locate = found
-    return Target(path, kind, standard, True, locate)
 
 
 def python_module(pyproject: Path) -> Path | None:
@@ -237,186 +236,6 @@ def module_version(text: str) -> str | None:
     return match["version"] if match else None
 
 
-def _listed(config: Config, entry: TargetConfig) -> Target:
-    """Build the target for a ``[[targets]]`` entry."""
-    path = (config.root / entry.path).resolve()
-    if entry.pattern:
-        target = Target(
-            path, "pattern", "semver", True, locators.by_pattern(path, entry.pattern)
-        )
-    elif entry.key:
-        target = Target(path, "key", "semver", True, locators.by_key(path, entry.key))
-    else:
-        named = _by_name(path)
-        if named is None:
-            raise ConfigError(
-                f"target {entry.path}: unknown file type. Add `key` or `pattern`."
-            )
-        target = named
-    if path.suffix == ".py" or path.name == "pyproject.toml":
-        target.standard = "pep440"
-    if entry.commit is not None:
-        target.commit = entry.commit
-    return target
-
-
-def _candidates(config: Config, base: Path) -> list[Path]:
-    """List the files discovery should look at under a folder."""
-    repo = config.repo
-    if repo is not None:
-        files = [repo.top / name for name in repo.tracked_files()]
-    else:
-        files = [path for path in base.rglob("*") if path.is_file()]
-    found: list[Path] = []
-    resolved_base = base.resolve()
-    for path in files:
-        # Only files discovery recognises by name are worth resolving: a large
-        # repository lists far more files than it has manifests.
-        if not locators.is_known(path.name):
-            continue
-        try:
-            relative = path.resolve().relative_to(resolved_base)
-        except ValueError:
-            continue
-        if _SKIP_DIRS.intersection(relative.parts[:-1]):
-            continue
-        if _excluded(config, path):
-            continue
-        found.append(base / relative)
-    return sorted(found)
-
-
-def _excluded(config: Config, path: Path) -> bool:
-    """Tell whether the ``exclude`` setting leaves a file alone."""
-    if not config.exclude:
-        return False
-    try:
-        name = path.resolve().relative_to(config.root.resolve()).as_posix()
-    except ValueError:
-        return False
-    return any(
-        fnmatch.fnmatch(name, pattern) or name.startswith(pattern.rstrip("/") + "/")
-        for pattern in config.exclude
-    )
-
-
-def _search_scope(config: Config, package: str | None) -> tuple[Path, list[Path]]:
-    """Return the folder to search and the folders to leave out."""
-    root = config.root.resolve()
-    if package is None:
-        return root, config.own_tag_folders()
-    return (root / config.package(package).path).resolve(), []
-
-
-def _within(path: Path, base: Path, excluded: list[Path]) -> bool:
-    """Tell whether a path is inside the search folder and not left out."""
-    resolved = path.resolve()
-    if any(resolved == folder or folder in resolved.parents for folder in excluded):
-        return False
-    return resolved == base or base in resolved.parents
-
-
-def _named_target(path: Path, base: Path) -> Target | None:
-    """Build the target for a discovered file that already holds a version."""
-    # GitHub reads only the citation file at the root; a nested one is a copy.
-    if path.name == "CITATION.cff" and path.parent.resolve() != base:
-        return None
-    target = _by_name(path)
-    if target is None:
-        return None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    if target.kind == "citation":
-        found = re.search(r"(?m)^cff-version:", text) is not None
-    elif _never_released(target.kind, text):
-        found = False
-    elif target.kind == "cargo":
-        # A crate that inherits the workspace version still pins its path
-        # dependencies, and those requirements must follow the release.
-        found = bool(target.locate(text))
-    else:
-        found = target.current(text) is not None
-    return target if found else None
-
-
-def _never_released(kind: str, text: str) -> bool:
-    """
-    Tell whether a manifest marks itself as never released.
-
-    A Python project with the ``Private :: Do Not Upload`` classifier and a
-    cargo-fuzz harness keep their placeholder versions.
-    """
-    if kind == "pyproject":
-        return PRIVATE_CLASSIFIER in text
-    if kind == "cargo":
-        return re.search(r"(?m)^cargo-fuzz\s*=\s*true", text) is not None
-    return False
-
-
-def _discovered(paths: list[Path], base: Path) -> list[Target]:
-    """Build the targets found by file name among candidate paths."""
-    targets: list[Target] = []
-    crate_names: set[str] = set()
-    lock_dirs: list[Path] = []
-    for path in paths:
-        if path.name == "Cargo.toml":
-            text = path.read_text(encoding="utf-8")
-            name_span = toml_span(text, ["package", "name"])
-            if name_span:
-                crate_names.add(text[name_span[0] : name_span[1]])
-            if (path.parent / "Cargo.lock").is_file():
-                lock_dirs.append(path.parent)
-        if path.name == "pyproject.toml":
-            module = python_module(path)
-            if module is not None:
-                targets.append(
-                    Target(module, "python", "pep440", False, generated=True)
-                )
-        target = _named_target(path, base)
-        if target is not None:
-            targets.append(target)
-    _link_npm_packages(targets)
-    if crate_names and any(target.kind == "cargo" for target in targets):
-        targets.extend(
-            Target(
-                folder / "Cargo.lock",
-                "cargo-lock",
-                "semver",
-                True,
-                locators.cargo_lock(crate_names),
-            )
-            for folder in lock_dirs
-        )
-    return targets
-
-
-def _link_npm_packages(targets: list[Target]) -> None:
-    """Let the package.json targets of a multi-package repository pin each other."""
-    names = {
-        name
-        for target in targets
-        if target.kind == "npm"
-        for name in [_npm_name(target.path)]
-        if name
-    }
-    if len(names) > 1:
-        for target in targets:
-            if target.kind == "npm":
-                target.locate = locators.npm_workspace(names)
-
-
-def _npm_name(path: Path) -> str | None:
-    """Read the ``name`` of a package.json file."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    span = json_span(text, ["name"])
-    return text[span[0] : span[1]] if span else None
-
-
 def discover(config: Config, *, package: str | None = None) -> list[Target]:
     """
     Find every target of the project or of one package.
@@ -426,7 +245,7 @@ def discover(config: Config, *, package: str | None = None) -> list[Target]:
 
     :param config: The loaded configuration.
     :param package: Name of a package from ``[packages]`` to limit the search to.
-    :return: The targets, discovered ones first, listed ones after.
+    :returns: The targets, discovered ones first, listed ones after.
     :raises ConfigError: If the package is unknown or a listed target is invalid.
     """
     base, excluded = _search_scope(config, package)
@@ -457,7 +276,7 @@ def render_version_module(resolved: Resolved, config: Config | None = None) -> s
 
     :param resolved: The resolved version.
     :param config: The configuration, for ``module_template``.
-    :return: Python source.
+    :returns: Python source.
     :raises ConfigError: If the template cannot be read or names an unknown
         placeholder.
     """
@@ -501,49 +320,6 @@ def render_version_module(resolved: Resolved, config: Config | None = None) -> s
     ).replace("'", '"')
 
 
-def _custom_module(
-    config: Config, resolved: Resolved, parts: tuple[object, ...], date: str | None
-) -> str:
-    """Fill the ``module_template`` file."""
-    name = str(config.module_template)
-    try:
-        template = string.Template((config.root / name).read_text(encoding="utf-8"))
-    except OSError as error:
-        raise ConfigError(f"cannot read module_template {name}: {error}") from error
-    version = resolved.version
-    values = {
-        "version": version.pep440(),
-        "version_semver": version.semver(),
-        "version_tuple": repr(parts),
-        "major": str(version.major),
-        "minor": str(version.minor),
-        "patch": str(version.patch),
-        "tag": resolved.tag or "",
-        "distance": str(resolved.distance),
-        "commit": resolved.sha or "",
-        "commit_date": date or "",
-    }
-    try:
-        return template.substitute(values)
-    except (KeyError, ValueError) as error:
-        raise ConfigError(
-            f"module_template {name} uses an unknown placeholder {error}. "
-            f"Placeholders: {', '.join('$' + key for key in values)}."
-        ) from error
-
-
-def _values(target: Target, resolved: Resolved) -> dict[str, str]:
-    """Build the replacement values for a target."""
-    rendered = resolved.version.render(target.standard)
-    # Requirements never carry build metadata: Cargo ignores it with a warning.
-    requirement = dataclasses.replace(resolved.version, local=None, post=None)
-    values = {"version": rendered, "req": requirement.render(target.standard)}
-    if resolved.type == "release":
-        day = environment.build_time()
-        values["date"] = day.strftime("%Y-%m-%d")
-    return values
-
-
 def stamp(
     config: Config,
     resolved: Resolved,
@@ -560,7 +336,7 @@ def stamp(
     :param dry_run: Compute the changes and diffs without touching any file.
     :param package: Limit the work to one package from ``[packages]``.
     :param committed_only: Skip targets the release pull request does not commit.
-    :return: One change per target, in discovery order.
+    :returns: One change per target, in discovery order.
     """
     changes: list[Stamped] = []
     for target in discover(config, package=package):
@@ -601,44 +377,12 @@ def stamp(
     return changes
 
 
-def _relative(path: Path, root: Path) -> str:
-    """Express a path relative to the project root when it is inside it."""
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
-def _same_but_for_spans(target: Target, head: str, work: str) -> bool:
-    """Tell whether two versions of a file differ only inside located values."""
-    head_spans = sorted(target.locate(head), key=lambda item: item.start)
-    if any(span.insert for span in head_spans):
-        # Keys the stamp added to a citation file are the only allowed change.
-        added = re.compile(r'(?m)^(?:version|date-released): "[^"\n]*"\n?')
-        return added.sub("", work).rstrip("\n") == head.rstrip("\n")
-    work_spans = sorted(target.locate(work), key=lambda item: item.start)
-    if len(head_spans) != len(work_spans) or not head_spans:
-        return False
-    rebuilt = head
-    for head_span, work_span in reversed(
-        list(zip(head_spans, work_spans, strict=True))
-    ):
-        rebuilt = (
-            rebuilt[: head_span.start]
-            + work[work_span.start : work_span.end]
-            + rebuilt[head_span.end :]
-        )
-    return rebuilt.replace("\r\n", "\n").rstrip("\n") == work.replace(
-        "\r\n", "\n"
-    ).rstrip("\n")
-
-
 def all_targets(config: Config) -> list[Target]:
     """
     Find the targets of the repository and of every package.
 
     :param config: The loaded configuration.
-    :return: The targets, repository first, then each package in order.
+    :returns: The targets, repository first, then each package in order.
     :raises ConfigError: If a listed target is invalid.
     """
     targets = discover(config)
@@ -663,7 +407,7 @@ def only_version_changed(
     :param repo: The repository.
     :param path: Dirty path relative to the repository root.
     :param known: Targets already discovered, to avoid searching again per path.
-    :return: True when the change is only gitversioned's own stamping.
+    :returns: True when the change is only gitversioned's own stamping.
     """
     absolute = (repo.top / path).resolve()
     try:
@@ -679,3 +423,265 @@ def only_version_changed(
     if head is None or not absolute.is_file():
         return False
     return _same_but_for_spans(target, head, read_exact(absolute))
+
+
+def _by_name(path: Path) -> Target | None:
+    # Build the target for a file recognised by its name.
+    found = locators.for_file(path)
+    if found is None:
+        return None
+    kind, standard, locate = found
+    return Target(path, kind, standard, True, locate)
+
+
+def _listed(config: Config, entry: TargetConfig) -> Target:
+    # Build the target for a ``[[targets]]`` entry.
+    path = (config.root / entry.path).resolve()
+    if entry.pattern:
+        target = Target(
+            path, "pattern", "semver", True, locators.by_pattern(path, entry.pattern)
+        )
+    elif entry.key:
+        target = Target(path, "key", "semver", True, locators.by_key(path, entry.key))
+    else:
+        named = _by_name(path)
+        if named is None:
+            raise ConfigError(
+                f"target {entry.path}: unknown file type. Add `key` or `pattern`."
+            )
+        target = named
+    if path.suffix == ".py" or path.name == "pyproject.toml":
+        target.standard = "pep440"
+    if entry.commit is not None:
+        target.commit = entry.commit
+    return target
+
+
+def _candidates(config: Config, base: Path) -> list[Path]:
+    # List the files discovery should look at under a folder.
+    repo = config.repo
+    if repo is not None:
+        files = [repo.top / name for name in repo.tracked_files()]
+    else:
+        files = [path for path in base.rglob("*") if path.is_file()]
+    found: list[Path] = []
+    resolved_base = base.resolve()
+    for path in files:
+        # Only files discovery recognises by name are worth resolving: a large
+        # repository lists far more files than it has manifests.
+        if not locators.is_known(path.name):
+            continue
+        try:
+            relative = path.resolve().relative_to(resolved_base)
+        except ValueError:
+            continue
+        if _SKIP_DIRS.intersection(relative.parts[:-1]):
+            continue
+        if _excluded(config, path):
+            continue
+        found.append(base / relative)
+    return sorted(found)
+
+
+def _excluded(config: Config, path: Path) -> bool:
+    # Tell whether the ``exclude`` setting leaves a file alone.
+    if not config.exclude:
+        return False
+    try:
+        name = path.resolve().relative_to(config.root.resolve()).as_posix()
+    except ValueError:
+        return False
+    return any(
+        fnmatch.fnmatch(name, pattern) or name.startswith(pattern.rstrip("/") + "/")
+        for pattern in config.exclude
+    )
+
+
+def _search_scope(config: Config, package: str | None) -> tuple[Path, list[Path]]:
+    # Return the folder to search and the folders to leave out.
+    root = config.root.resolve()
+    if package is None:
+        return root, config.own_tag_folders()
+    return (root / config.package(package).path).resolve(), []
+
+
+def _within(path: Path, base: Path, excluded: list[Path]) -> bool:
+    # Tell whether a path is inside the search folder and not left out.
+    resolved = path.resolve()
+    if any(resolved == folder or folder in resolved.parents for folder in excluded):
+        return False
+    return resolved == base or base in resolved.parents
+
+
+def _named_target(path: Path, base: Path) -> Target | None:
+    # Build the target for a discovered file that already holds a version.
+    # GitHub reads only the citation file at the root; a nested one is a copy.
+    if path.name == "CITATION.cff" and path.parent.resolve() != base:
+        return None
+    target = _by_name(path)
+    if target is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if target.kind == "citation":
+        found = re.search(r"(?m)^cff-version:", text) is not None
+    elif _never_released(target.kind, text):
+        found = False
+    elif target.kind == "cargo":
+        # A crate that inherits the workspace version still pins its path
+        # dependencies, and those requirements must follow the release.
+        found = bool(target.locate(text))
+    else:
+        found = target.current(text) is not None
+    return target if found else None
+
+
+def _never_released(kind: str, text: str) -> bool:
+    # Tell whether a manifest marks itself as never released.
+    #
+    # A Python project with the ``Private :: Do Not Upload`` classifier and a
+    # cargo-fuzz harness keep their placeholder versions.
+    if kind == "pyproject":
+        return PRIVATE_CLASSIFIER in text
+    if kind == "cargo":
+        return re.search(r"(?m)^cargo-fuzz\s*=\s*true", text) is not None
+    return False
+
+
+def _discovered(paths: list[Path], base: Path) -> list[Target]:
+    # Build the targets found by file name among candidate paths.
+    targets: list[Target] = []
+    crate_names: set[str] = set()
+    lock_dirs: list[Path] = []
+    for path in paths:
+        if path.name == "Cargo.toml":
+            text = path.read_text(encoding="utf-8")
+            name_span = toml_span(text, ["package", "name"])
+            if name_span:
+                crate_names.add(text[name_span[0] : name_span[1]])
+            if (path.parent / "Cargo.lock").is_file():
+                lock_dirs.append(path.parent)
+        if path.name == "pyproject.toml":
+            module = python_module(path)
+            if module is not None:
+                targets.append(
+                    Target(module, "python", "pep440", False, generated=True)
+                )
+        target = _named_target(path, base)
+        if target is not None:
+            targets.append(target)
+    _link_npm_packages(targets)
+    if crate_names and any(target.kind == "cargo" for target in targets):
+        targets.extend(
+            Target(
+                folder / "Cargo.lock",
+                "cargo-lock",
+                "semver",
+                True,
+                locators.cargo_lock(crate_names),
+            )
+            for folder in lock_dirs
+        )
+    return targets
+
+
+def _link_npm_packages(targets: list[Target]) -> None:
+    # Let the package.json targets of a multi-package repository pin each other.
+    names = {
+        name
+        for target in targets
+        if target.kind == "npm"
+        for name in [_npm_name(target.path)]
+        if name
+    }
+    if len(names) > 1:
+        for target in targets:
+            if target.kind == "npm":
+                target.locate = locators.npm_workspace(names)
+
+
+def _npm_name(path: Path) -> str | None:
+    # Read the ``name`` of a package.json file.
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    span = json_span(text, ["name"])
+    return text[span[0] : span[1]] if span else None
+
+
+def _custom_module(
+    config: Config, resolved: Resolved, parts: tuple[object, ...], date: str | None
+) -> str:
+    # Fill the ``module_template`` file.
+    name = str(config.module_template)
+    try:
+        template = string.Template((config.root / name).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ConfigError(f"cannot read module_template {name}: {error}") from error
+    version = resolved.version
+    values = {
+        "version": version.pep440(),
+        "version_semver": version.semver(),
+        "version_tuple": repr(parts),
+        "major": str(version.major),
+        "minor": str(version.minor),
+        "patch": str(version.patch),
+        "tag": resolved.tag or "",
+        "distance": str(resolved.distance),
+        "commit": resolved.sha or "",
+        "commit_date": date or "",
+    }
+    try:
+        return template.substitute(values)
+    except (KeyError, ValueError) as error:
+        raise ConfigError(
+            f"module_template {name} uses an unknown placeholder {error}. "
+            f"Placeholders: {', '.join('$' + key for key in values)}."
+        ) from error
+
+
+def _values(target: Target, resolved: Resolved) -> dict[str, str]:
+    # Build the replacement values for a target.
+    rendered = resolved.version.render(target.standard)
+    # Requirements never carry build metadata: Cargo ignores it with a warning.
+    requirement = dataclasses.replace(resolved.version, local=None, post=None)
+    values = {"version": rendered, "req": requirement.render(target.standard)}
+    if resolved.type == "release":
+        day = environment.build_time()
+        values["date"] = day.strftime("%Y-%m-%d")
+    return values
+
+
+def _relative(path: Path, root: Path) -> str:
+    # Express a path relative to the project root when it is inside it.
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _same_but_for_spans(target: Target, head: str, work: str) -> bool:
+    # Tell whether two versions of a file differ only inside located values.
+    head_spans = sorted(target.locate(head), key=lambda item: item.start)
+    if any(span.insert for span in head_spans):
+        # Keys the stamp added to a citation file are the only allowed change.
+        added = re.compile(r'(?m)^(?:version|date-released): "[^"\n]*"\n?')
+        return added.sub("", work).rstrip("\n") == head.rstrip("\n")
+    work_spans = sorted(target.locate(work), key=lambda item: item.start)
+    if len(head_spans) != len(work_spans) or not head_spans:
+        return False
+    rebuilt = head
+    for head_span, work_span in reversed(
+        list(zip(head_spans, work_spans, strict=True))
+    ):
+        rebuilt = (
+            rebuilt[: head_span.start]
+            + work[work_span.start : work_span.end]
+            + rebuilt[head_span.end :]
+        )
+    return rebuilt.replace("\r\n", "\n").rstrip("\n") == work.replace(
+        "\r\n", "\n"
+    ).rstrip("\n")

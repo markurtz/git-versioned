@@ -58,9 +58,12 @@ __all__ = [
 ]
 
 ENV_PREFIX: Annotated[str, "Prefix of every environment override"] = "GITVERSIONED__"
+
+
 NON_SETTING_OVERRIDES: Annotated[
     tuple[str, ...], "Overrides that steer one run and are not settings"
 ] = ("bump", "type")
+
 
 _CI_BRANCH_VARIABLES: Annotated[
     tuple[str, ...], "Where CI systems name the branch of a detached checkout"

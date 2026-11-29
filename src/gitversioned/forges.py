@@ -58,7 +58,6 @@ from gitversioned.errors import EnvironmentProblemError
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
-
 __all__ = ["Forge", "GitHub", "GitLab", "Gitea", "PullRequest", "current", "remote"]
 
 _REMOTE_RE: Annotated[re.Pattern[str], "An origin remote: scheme, host and path"] = (
@@ -67,12 +66,18 @@ _REMOTE_RE: Annotated[re.Pattern[str], "An origin remote: scheme, host and path"
         r"(?P<host>[^/:]+)(?::\d+)?[/:](?P<path>.+?)(?:\.git)?/?$"
     )
 )
+
+
 _GITEA_HOSTS: Annotated[tuple[str, ...], "Host name parts that mean Gitea"] = (
     "gitea",
     "forgejo",
     "codeberg",
 )
+
+
 _PAGE_SIZE: Annotated[int, "Items asked for per page of a REST listing"] = 50
+
+
 _PULL_REQUEST_FIELDS: Annotated[str, "Fields read from gh's JSON"] = (
     "number,title,body,labels,url"
 )
@@ -296,15 +301,13 @@ class GitHub(Forge):
 
 @dataclass
 class _Rest(Forge):
-    """
-    A forge reached over its REST API with a token.
-
-    :param root: Project root.
-    :param web: Web address of the repository, if known.
-    :param api: Address of the API root.
-    :param project: The ``owner/name`` path of the repository.
-    :param token: Access token.
-    """
+    # A forge reached over its REST API with a token.
+    #
+    # root: Project root.
+    # web: Web address of the repository, if known.
+    # api: Address of the API root.
+    # project: The ``owner/name`` path of the repository.
+    # token: Access token.
 
     api: str = ""
     project: str = ""

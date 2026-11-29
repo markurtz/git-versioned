@@ -52,7 +52,7 @@ class GitVersionedVersionSource(VersionSourceInterface):
 
     def get_version_data(self) -> dict[str, Any]:
         """
-        :return: The version in PEP 440 form under the ``version`` key.
+        :returns: The version in PEP 440 form under the ``version`` key.
         """
         resolved, _changes = resolve_for_build(self.root)
         return {"version": resolved.version.pep440()}

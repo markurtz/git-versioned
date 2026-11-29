@@ -37,7 +37,6 @@ try:
     import maturin
 except ImportError:  # only a project built with maturin has it
     maturin = None
-
 from gitversioned.config import load_config
 from gitversioned.editors import read_exact, write_exact
 from gitversioned.plugins import build_package
@@ -62,7 +61,7 @@ def stamped(root: Path | None = None) -> Generator[str]:
     Stamp every target for the length of a build, then restore tracked files.
 
     :param root: Project folder; defaults to the current one.
-    :return: The resolved version in PEP 440 form.
+    :returns: The resolved version in PEP 440 form.
     """
     build_root = (root or Path.cwd()).resolve()
     config = load_config(build_root)
@@ -81,15 +80,6 @@ def stamped(root: Path | None = None) -> Generator[str]:
     finally:
         for path, text in saved.items():
             write_exact(path, text)
-
-
-def _maturin() -> Any:
-    if maturin is None:
-        raise ImportError(
-            "the gitversioned.plugins.maturin backend needs maturin: add it to "
-            "[build-system] requires."
-        )
-    return maturin
 
 
 def get_requires_for_build_wheel(
@@ -153,3 +143,12 @@ def build_editable(
         return _maturin().build_editable(
             wheel_directory, config_settings, metadata_directory
         )
+
+
+def _maturin() -> Any:
+    if maturin is None:
+        raise ImportError(
+            "the gitversioned.plugins.maturin backend needs maturin: add it to "
+            "[build-system] requires."
+        )
+    return maturin

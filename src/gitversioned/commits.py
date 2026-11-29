@@ -59,20 +59,43 @@ __all__ = [
 GENERATED_SUBJECTS: Annotated[
     tuple[str, ...], "How subjects that git writes itself start"
 ] = ("Merge ", 'Revert "')
+
+
 AUTOSQUASH_SUBJECTS: Annotated[
     tuple[str, ...], "How subjects that a later rebase folds away start"
 ] = ("fixup! ", "squash! ", "amend! ")
-NO_RELEASE_TYPES: frozenset[str] = frozenset({"chore", "ci", "test", "release"})
-LEVEL_RANK: dict[Level, int] = {"patch": 1, "minor": 2, "major": 3}
 
-_SUBJECT_RE = re.compile(
+
+NO_RELEASE_TYPES: Annotated[
+    frozenset[str], "Commit types that alone do not justify a release"
+] = frozenset({"chore", "ci", "test", "release"})
+
+
+LEVEL_RANK: Annotated[
+    dict[Level, int], "Bump levels ordered from smallest to largest"
+] = {"patch": 1, "minor": 2, "major": 3}
+
+
+_SUBJECT_RE: Annotated[re.Pattern[str], "A Conventional Commit subject"] = re.compile(
     r"^(?P<type>[A-Za-z][A-Za-z0-9-]*)"
     r"(?:\((?P<scope>[^()\r\n]+)\))?"
     r"(?P<breaking>!)?: (?P<subject>\S.*)$"
 )
-_PR_RE = re.compile(r"\s*\([#!](?P<number>\d+)\)\s*$")
-_BREAKING_RE = re.compile(r"^BREAKING[ -]CHANGE: ", re.MULTILINE)
-_MERGE_RE = re.compile(r"^Merge (branch|pull request|remote-tracking branch|tag) ")
+
+
+_PR_RE: Annotated[
+    re.Pattern[str], "The pull request suffix of a squash commit subject"
+] = re.compile(r"\s*\([#!](?P<number>\d+)\)\s*$")
+
+
+_BREAKING_RE: Annotated[
+    re.Pattern[str], "A breaking-change footer in a commit body"
+] = re.compile(r"^BREAKING[ -]CHANGE: ", re.MULTILINE)
+
+
+_MERGE_RE: Annotated[
+    re.Pattern[str], "A merge commit subject, which never asks for a release"
+] = re.compile(r"^Merge (branch|pull request|remote-tracking branch|tag) ")
 
 
 @dataclass(frozen=True)
@@ -137,7 +160,7 @@ def parse_subject(
     :param subject: First line of the message.
     :param body: Rest of the message, searched for a breaking-change footer.
     :param sha: Commit hash to carry along.
-    :return: The parsed parts, or ``None`` when the subject is not conventional.
+    :returns: The parsed parts, or ``None`` when the subject is not conventional.
     """
     match = _SUBJECT_RE.match(subject.strip())
     if match is None:
@@ -161,7 +184,7 @@ def pr_number(subject: str) -> int | None:
     Read the pull request number a squash commit subject ends with.
 
     :param subject: Commit subject, conventional or not.
-    :return: The number from a ``(#N)`` or ``(!N)`` suffix, or ``None``.
+    :returns: The number from a ``(#N)`` or ``(!N)`` suffix, or ``None``.
     """
     found = _PR_RE.search(subject)
     return int(found["number"]) if found else None
@@ -179,7 +202,7 @@ def level_of(
     :param subject: The raw subject, used to skip merge commits.
     :param levels: Level per commit type from the ``levels`` setting; ``none``
         means no release.
-    :return: ``major``, ``minor``, ``patch`` or ``None`` for no release.
+    :returns: ``major``, ``minor``, ``patch`` or ``None`` for no release.
     """
     if parsed is None:
         return None if _MERGE_RE.match(subject) else "patch"
@@ -208,7 +231,7 @@ def plan_bump(
         files.
     :param levels: Level per commit type from the ``levels`` setting.
     :param shift: Shift levels down one below 1.0.0.
-    :return: The level and the per-commit reasons.
+    :returns: The level and the per-commit reasons.
     """
     reasons: list[tuple[Level | None, Commit]] = []
     best: Level | None = None
@@ -232,18 +255,11 @@ def level_text(level: Level, current: Version | None, *, shift: bool = True) -> 
     :param level: Level the commits ask for.
     :param current: Version the release starts from, if any.
     :param shift: Whether levels shift below 1.0.0.
-    :return: ``minor``, or ``minor, a patch below 1.0.0`` when it shifts.
+    :returns: ``minor``, or ``minor, a patch below 1.0.0`` when it shifts.
     """
     if current is None or _shift(level, current, shift=shift) == level:
         return level
     return f"{level}, a {_shift(level, current, shift=shift)} below 1.0.0"
-
-
-def _shift(level: Level, current: Version, *, shift: bool = True) -> Level:
-    """Shift a commit-derived level down by one for a version below 1.0."""
-    if current.major > 0 or not shift:
-        return level
-    return "minor" if level == "major" else "patch"
 
 
 def next_version(
@@ -269,7 +285,7 @@ def next_version(
     :param explicit: A version to release exactly, or a level name.
     :param bump: A level that replaces the one chosen from commits.
     :param pre: Make the result a pre-release of this kind.
-    :return: The version to release.
+    :returns: The version to release.
     :raises NothingToReleaseError: If no override is given and no commit is
         releasable.
     :raises ConfigError: If an override is neither a level nor a version.
@@ -319,3 +335,10 @@ def next_version(
         and version.release == target
     ]
     return replace(target, pre=(pre, max(numbers, default=0) + 1))
+
+
+def _shift(level: Level, current: Version, *, shift: bool = True) -> Level:
+    # Shift a commit-derived level down by one for a version below 1.0.
+    if current.major > 0 or not shift:
+        return level
+    return "minor" if level == "major" else "patch"

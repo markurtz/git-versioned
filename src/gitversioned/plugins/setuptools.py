@@ -41,24 +41,6 @@ from gitversioned.targets import requires_gitversioned
 __all__ = ["finalize_distribution_options", "setup_keyword"]
 
 
-def _opted_in(root: Path) -> bool:
-    """Tell whether the project lists gitversioned as a build requirement."""
-    pyproject = root / "pyproject.toml"
-    if not pyproject.is_file():
-        return False
-    try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return False
-    return requires_gitversioned(data)
-
-
-def _apply(dist: Any) -> None:
-    """Set the distribution version from git."""
-    resolved, _changes = resolve_for_build(Path.cwd())
-    dist.metadata.version = resolved.version.pep440()
-
-
 def setup_keyword(dist: Any, keyword: str, value: Any) -> None:  # noqa: ARG001
     """
     Handle ``setup(gitversioned=True)``.
@@ -81,3 +63,21 @@ def finalize_distribution_options(dist: Any) -> None:
         return
     if _opted_in(Path.cwd()):
         _apply(dist)
+
+
+def _opted_in(root: Path) -> bool:
+    # Tell whether the project lists gitversioned as a build requirement.
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return False
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return requires_gitversioned(data)
+
+
+def _apply(dist: Any) -> None:
+    # Set the distribution version from git.
+    resolved, _changes = resolve_for_build(Path.cwd())
+    dist.metadata.version = resolved.version.pep440()

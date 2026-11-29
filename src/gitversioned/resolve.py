@@ -35,7 +35,7 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from loguru import logger
 
@@ -60,7 +60,14 @@ __all__ = [
     "tag_name",
 ]
 
-_SHORT_SHA = 7
+_SHORT_SHA: Annotated[int, "Shortest commit hash used in a version"] = 7
+
+
+_SOURCE_VERSION_RE: Annotated[re.Pattern[str], "A version inside free text"] = (
+    re.compile(
+        r"(?<![\d.])\d+\.\d+\.\d+(?:[-.]?(?:rc|alpha|beta|a|b)[-.]?\d+)?(?:\.post\d+)?"
+    )
+)
 
 
 @dataclass
@@ -130,7 +137,7 @@ def tag_name(template: str, version: Version) -> str:
     :param template: Tag template containing ``{version}``.
     :param version: Version to name; spelled as SemVer (a post release keeps
         ``.postN``).
-    :return: The tag name.
+    :returns: The tag name.
     """
     return template.replace("{version}", version.tag_spelling())
 
@@ -144,7 +151,7 @@ def match_tag(template: str, name: str) -> Version | None:
 
     :param template: Tag template containing ``{version}``.
     :param name: Tag name to test.
-    :return: The version, or ``None`` when the tag does not follow the template.
+    :returns: The version, or ``None`` when the tag does not follow the template.
     """
     prefix, _, suffix = template.partition("{version}")
     if not name.startswith(prefix) or not name.endswith(suffix):
@@ -164,7 +171,7 @@ def release_tags(template: str, names: list[str]) -> dict[str, Version]:
 
     :param template: Tag template containing ``{version}``.
     :param names: Tag names to filter.
-    :return: Tag name to version.
+    :returns: Tag name to version.
     """
     found: dict[str, Version] = {}
     for name in names:
@@ -179,122 +186,9 @@ def latest_tag(tags: dict[str, Version]) -> str | None:
     Name the tag carrying the highest version.
 
     :param tags: Tag name to version, as :func:`release_tags` returns.
-    :return: The newest tag, or ``None`` when there are none.
+    :returns: The newest tag, or ``None`` when there are none.
     """
     return max(tags, key=lambda name: tags[name].sort_key(), default=None)
-
-
-def _problem(message: str, warnings: list[str]) -> None:
-    """Fail in CI, warn elsewhere."""
-    if environment.is_ci():
-        raise EnvironmentProblemError(message)
-    logger.warning(message)
-    warnings.append(message)
-
-
-def _shape(
-    config: Config,
-    resolved: Resolved,
-    build_type: Literal["dev", "nightly"],
-    base_is_release: bool,
-) -> Version:
-    """Turn the base into a development or nightly version."""
-    base = resolved.base or Version.parse(config.fallback)
-    rule = config.nightly if build_type == "nightly" else config.dev
-    if not base_is_release:
-        target = base.release
-    elif base.pre is not None:
-        target = _next_pre(base, resolved.known)
-    elif rule == "next":
-        try:
-            target = next_version(base, resolved.known, resolved.plan, fallback=base)
-        except NothingToReleaseError:
-            target = base.bump("patch")
-    else:
-        target = base.bump(rule)
-    stamp = resolved.date if config.date == "commit" and resolved.date else None
-    stamp = stamp or environment.build_time()
-    number = int(stamp.strftime("%Y%m%d"))
-    template = config.formats.get(build_type)
-    if template:
-        return _formatted(
-            template,
-            resolved,
-            target=target,
-            base=base,
-            number=number,
-            build_type=build_type,
-        )
-    if build_type == "nightly":
-        return replace(target, dev=number, nightly=True)
-    local: str | None = None
-    if config.local:
-        parts = [
-            part
-            for part in (resolved.short_sha, "dirty" if resolved.dirty else None)
-            if part
-        ]
-        local = ".".join(parts) or None
-    return replace(target, dev=number, local=local)
-
-
-def _formatted(
-    template: str,
-    resolved: Resolved,
-    *,
-    target: Version,
-    base: Version,
-    number: int,
-    build_type: str,
-) -> Version:
-    """Render a ``formats`` template and read it back as a version."""
-    fields = {
-        "next": target.pep440(),
-        "base": base.pep440(),
-        "distance": resolved.distance,
-        "date": number,
-        "sha": resolved.short_sha or "0",
-        "branch": re.sub(r"[^0-9A-Za-z]+", ".", resolved.branch or "detached").strip(
-            "."
-        ),
-    }
-    try:
-        text = template.format(**fields)
-    except (KeyError, IndexError, ValueError) as error:
-        raise ConfigError(
-            f"formats.{build_type} {template!r} has an unknown placeholder: {error}. "
-            f"Use {', '.join('{' + name + '}' for name in fields)}."
-        ) from error
-    version = Version.try_parse(text)
-    if version is None:
-        raise ConfigError(
-            f"formats.{build_type} gave {text!r}, which is not a PEP 440 version."
-        )
-    if build_type == "nightly" and version.dev is not None:
-        return replace(version, nightly=True)
-    return version
-
-
-def _next_pre(base: Version, known: list[Version]) -> Version:
-    """
-    Return the pre-release after a pre-release base, for builds past its tag.
-
-    A build after ``v1.3.0-rc.1`` must sort above it, so it is based on ``rc2``
-    (or the next free number when later candidates are already tagged).
-
-    :param base: The pre-release the build follows.
-    :param known: Every tagged version.
-    :return: The next pre-release of the same kind.
-    """
-    kind, number = base.pre or ("rc", 0)
-    taken = [
-        version.pre[1]
-        for version in known
-        if version.pre is not None
-        and version.pre[0] == kind
-        and version.release == base.release
-    ]
-    return replace(base.release, pre=(kind, max([number, *taken]) + 1))
 
 
 def resolve(
@@ -317,7 +211,7 @@ def resolve(
         package with its own tags.
     :param path_scope: Folder, relative to the project root, whose commits count;
         used for a package with its own tags.
-    :return: The resolved version and how it was reached.
+    :returns: The resolved version and how it was reached.
     :raises EnvironmentProblemError: In CI, when no trustworthy version exists.
     """
     build_type = build_type or environment.build_type_override()
@@ -377,19 +271,123 @@ def resolve(
     return resolved
 
 
-_SOURCE_VERSION_RE = re.compile(
-    r"(?<![\d.])\d+\.\d+\.\d+(?:[-.]?(?:rc|alpha|beta|a|b)[-.]?\d+)?(?:\.post\d+)?"
-)
+def _problem(message: str, warnings: list[str]) -> None:
+    # Fail in CI, warn elsewhere.
+    if environment.is_ci():
+        raise EnvironmentProblemError(message)
+    logger.warning(message)
+    warnings.append(message)
+
+
+def _shape(
+    config: Config,
+    resolved: Resolved,
+    build_type: Literal["dev", "nightly"],
+    base_is_release: bool,
+) -> Version:
+    # Turn the base into a development or nightly version.
+    base = resolved.base or Version.parse(config.fallback)
+    rule = config.nightly if build_type == "nightly" else config.dev
+    if not base_is_release:
+        target = base.release
+    elif base.pre is not None:
+        target = _next_pre(base, resolved.known)
+    elif rule == "next":
+        try:
+            target = next_version(base, resolved.known, resolved.plan, fallback=base)
+        except NothingToReleaseError:
+            target = base.bump("patch")
+    else:
+        target = base.bump(rule)
+    stamp = resolved.date if config.date == "commit" and resolved.date else None
+    stamp = stamp or environment.build_time()
+    number = int(stamp.strftime("%Y%m%d"))
+    template = config.formats.get(build_type)
+    if template:
+        return _formatted(
+            template,
+            resolved,
+            target=target,
+            base=base,
+            number=number,
+            build_type=build_type,
+        )
+    if build_type == "nightly":
+        return replace(target, dev=number, nightly=True)
+    local: str | None = None
+    if config.local:
+        parts = [
+            part
+            for part in (resolved.short_sha, "dirty" if resolved.dirty else None)
+            if part
+        ]
+        local = ".".join(parts) or None
+    return replace(target, dev=number, local=local)
+
+
+def _formatted(
+    template: str,
+    resolved: Resolved,
+    *,
+    target: Version,
+    base: Version,
+    number: int,
+    build_type: str,
+) -> Version:
+    # Render a ``formats`` template and read it back as a version.
+    fields = {
+        "next": target.pep440(),
+        "base": base.pep440(),
+        "distance": resolved.distance,
+        "date": number,
+        "sha": resolved.short_sha or "0",
+        "branch": re.sub(r"[^0-9A-Za-z]+", ".", resolved.branch or "detached").strip(
+            "."
+        ),
+    }
+    try:
+        text = template.format(**fields)
+    except (KeyError, IndexError, ValueError) as error:
+        raise ConfigError(
+            f"formats.{build_type} {template!r} has an unknown placeholder: {error}. "
+            f"Use {', '.join('{' + name + '}' for name in fields)}."
+        ) from error
+    version = Version.try_parse(text)
+    if version is None:
+        raise ConfigError(
+            f"formats.{build_type} gave {text!r}, which is not a PEP 440 version."
+        )
+    if build_type == "nightly" and version.dev is not None:
+        return replace(version, nightly=True)
+    return version
+
+
+def _next_pre(base: Version, known: list[Version]) -> Version:
+    # Return the pre-release after a pre-release base, for builds past its tag.
+    #
+    # A build after ``v1.3.0-rc.1`` must sort above it, so it is based on ``rc2``
+    # (or the next free number when later candidates are already tagged).
+    #
+    # base: The pre-release the build follows.
+    # known: Every tagged version.
+    # Returns: The next pre-release of the same kind.
+    kind, number = base.pre or ("rc", 0)
+    taken = [
+        version.pre[1]
+        for version in known
+        if version.pre is not None
+        and version.pre[0] == kind
+        and version.release == base.release
+    ]
+    return replace(base.release, pre=(kind, max([number, *taken]) + 1))
 
 
 def _source_version(config: Config) -> tuple[str, str, str] | None:
-    """
-    Read the version from the ``version`` setting's source.
-
-    :return: The version text, the source name and a note, or ``None`` when a
-        ``branch`` or ``commit`` source names no version, so tags decide.
-    :raises ConfigError: If a file or function source gives no version.
-    """
+    # Read the version from the ``version`` setting's source.
+    #
+    # Returns: The version text, the source name and a note, or ``None`` when a
+    #     ``branch`` or ``commit`` source names no version, so tags decide.
+    # Raises ConfigError: If a file or function source gives no version.
     setting = config.version
     if Version.try_parse(setting) is not None:
         return setting, "pin", f"pinned to {setting}"
@@ -419,7 +417,7 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
 
 
 def _function_version(config: Config, spec: str) -> tuple[str, str, str]:
-    """Call a ``module:function`` from the project and read its version."""
+    # Call a ``module:function`` from the project and read its version.
     module_name, _, function_name = spec.partition(":")
     root = str(config.root.resolve())
     added = root not in sys.path
@@ -451,7 +449,7 @@ def _resolve_with_git(
     fallback: Version,
     warnings: list[str],
 ) -> Resolved:
-    """Resolve from the release tags reachable from ``HEAD``."""
+    # Resolve from the release tags reachable from ``HEAD``.
     merged = repo.tags_merged()
     tags = release_tags(template, list(merged))
     resolved = Resolved(
@@ -530,7 +528,7 @@ def _resolve_with_git(
 
 
 def _counted_dirty(config: Config, repo: git.Repo) -> list[str]:
-    """Return the dirty paths that are not just gitversioned's own stamping."""
+    # Return the dirty paths that are not just gitversioned's own stamping.
     dirty = repo.dirty_paths()
     if not dirty:
         return []
@@ -552,7 +550,7 @@ def _resolve_without_git(
     fallback: Version,
     warnings: list[str],
 ) -> Resolved:
-    """Resolve from the archive file, sdist metadata or the fallback."""
+    # Resolve from the archive file, sdist metadata or the fallback.
     archive = git.read_archive(config.root)
     if archive is not None:
         tags = release_tags(template, list(archive.tags))

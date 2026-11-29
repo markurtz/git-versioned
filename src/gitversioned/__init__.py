@@ -48,7 +48,6 @@ from gitversioned.resolve import Resolved, resolve
 from gitversioned.targets import stamp
 
 logger.disable("gitversioned")
-
 __all__ = [
     "CheckFailedError",
     "Config",
@@ -78,7 +77,7 @@ def get_version(
 
     :param root: Project folder; defaults to the current one.
     :param standard: ``pep440`` or ``semver``.
-    :return: The version of the checkout.
+    :returns: The version of the checkout.
     """
     config = load_config(Path(root) if root is not None else None)
     return resolve(config).version.render(standard)

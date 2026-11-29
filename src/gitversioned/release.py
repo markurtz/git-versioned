@@ -36,6 +36,7 @@ import fnmatch
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Annotated
 
 from loguru import logger
 
@@ -81,6 +82,7 @@ from gitversioned.resolve import (
 from gitversioned.targets import Stamped, discover, stamp
 
 __all__ = [
+    "RC_LABEL",
     "RELEASE_BRANCH",
     "RELEASE_LABEL",
     "ReleasePlan",
@@ -94,14 +96,36 @@ __all__ = [
     "write_release",
 ]
 
-RELEASE_BRANCH = "release/next"
-RELEASE_LABEL = "release"
-RC_LABEL = "release:rc"
-_BUMP_LABELS: dict[str, Level] = {
+RELEASE_BRANCH: Annotated[str, "Branch the release pull request is opened from"] = (
+    "release/next"
+)
+
+
+RELEASE_LABEL: Annotated[str, "Label every release pull request gets"] = "release"
+
+
+RC_LABEL: Annotated[str, "Label that turns a release pull request into a candidate"] = (
+    "release:rc"
+)
+
+
+_BUMP_LABELS: Annotated[
+    dict[str, Level], "Pull request labels that force a bump level"
+] = {
     "release:major": "major",
     "release:minor": "minor",
     "release:patch": "patch",
 }
+
+
+_RANGE_RE: Annotated[
+    re.Pattern[str], "A maintenance branch that names its line, such as 1.x"
+] = re.compile(r"^(?:.*/)?v?(?P<major>\d+)\.(?:(?P<minor>\d+)\.)?x$")
+
+
+_RELEASE_SUBJECT: Annotated[re.Pattern[str], "The subject of a release commit"] = (
+    re.compile(r"^release(?:\((?P<package>[^)]+)\))?: (?P<tag>\S+)")
+)
 
 
 @dataclass
@@ -145,7 +169,7 @@ def changelog_path(config: Config, package: str | None) -> str | None:
 
     :param config: The loaded configuration.
     :param package: Package with its own tag, or ``None`` for the repository.
-    :return: The path relative to the project root, or ``None`` when it is off.
+    :returns: The path relative to the project root, or ``None`` when it is off.
     """
     if config.changelog is False:
         return None
@@ -154,177 +178,13 @@ def changelog_path(config: Config, package: str | None) -> str | None:
     return str(config.changelog)
 
 
-def _require_own_tag(config: Config, package: str | None) -> None:
-    """Refuse to release a package that follows the repository version."""
-    if package is not None and config.package(package).tag is None:
-        raise ConfigError(
-            f"package {package!r} has no `tag` of its own, so it is released with "
-            "the repository. Run the release without -p, or give the package a "
-            "`tag` such as "
-            f'"{package}-v{{version}}".'
-        )
-
-
-def _require_repo(config: Config) -> git.Repo:
-    """Open the repository or fail with an environment error."""
-    repo = config.repo
-    if repo is None or repo.head() is None:
-        raise EnvironmentProblemError("a release needs a git repository with commits.")
-    return repo
-
-
-def _pull_requests(
-    forge: forges.Forge | None, commits: list[git.Commit]
-) -> dict[int, PullRequest]:
-    """Read the pull requests behind squash commits, when the forge is reachable."""
-    requests: dict[int, PullRequest] = {}
-    if forge is None or not forge.available():
-        return requests
-    for commit in commits:
-        parsed = parse_subject(commit.subject)
-        number = parsed.pull_request if parsed else None
-        if number is None or number in requests:
-            continue
-        found = forge.pull_request(number)
-        if found is not None:
-            requests[number] = found
-    return requests
-
-
-def _label_bump(
-    commits: list[git.Commit], requests: dict[int, PullRequest]
-) -> Level | None:
-    """Return the highest bump level asked for by pull request labels."""
-    best: Level | None = None
-    for commit in commits:
-        parsed = parse_subject(commit.subject)
-        request = (
-            requests.get(parsed.pull_request)
-            if parsed and parsed.pull_request
-            else None
-        )
-        for label in request.labels if request else ():
-            level = _BUMP_LABELS.get(label)
-            if level and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
-                best = level
-    return best
-
-
-def _overrides(
-    version: str | None,
-    bump: str | None,
-    labelled: str | None,
-) -> tuple[str | None, str | None, str]:
-    """
-    Settle which override applies.
-
-    :return: The explicit version or level, the bump level and where the choice
-        came from, in the order VERSION, ``--bump``, environment, label, commits.
-    """
-    if version is not None:
-        return version, bump, "VERSION"
-    if bump is not None:
-        return None, bump, "--bump"
-    from_env = environment.bump_override()
-    if from_env:
-        return from_env, None, "GITVERSIONED__BUMP"
-    if labelled:
-        return None, labelled, "label"
-    return None, None, "commits"
-
-
-def _level_text(
-    resolved: Resolved,
-    plan: BumpPlan,
-    *,
-    explicit: str | None,
-    bump: str | None,
-    source: str,
-    why: str = "commits",
-) -> str:
-    """Describe how the release level was chosen, for the plan report."""
-    level = bump or (explicit if explicit in LEVEL_RANK else None)
-    if explicit and explicit not in LEVEL_RANK:
-        text = f"set by {source}"
-    elif level:
-        text = f"{level}, from {source}"
-    elif resolved.base is None:
-        text = "first release"
-    elif resolved.base.pre is not None:
-        text = f"final of {resolved.base.pep440()}"
-    else:
-        named = level_text(plan.level or "patch", resolved.base, shift=plan.shift)
-        text = f"{named}, from {why}"
-    if resolved.base is not None:
-        text += f", from {resolved.base.pep440()}"
-    return text
-
-
-def _release_files(config: Config, package: str | None) -> list[str]:
-    """List the files a release changes, relative to the project root."""
-    files: list[str] = []
-    changelog = changelog_path(config, package)
-    if changelog:
-        files.append(changelog)
-    root = config.root.resolve()
-    files += [
-        item.path.resolve().relative_to(root).as_posix()
-        for item in discover(config, package=package)
-        if item.commit
-    ]
-    return files
-
-
-_RANGE_RE = re.compile(r"^(?:.*/)?v?(?P<major>\d+)\.(?:(?P<minor>\d+)\.)?x$")
-
-
 def maintenance_branch(config: Config, branch: str | None) -> bool:
     """
-    :return: True when a branch is one of the ``branches`` maintenance branches.
+    :returns: True when a branch is one of the ``branches`` maintenance branches.
     """
     return bool(branch) and any(
         fnmatch.fnmatchcase(branch or "", pattern) for pattern in config.branches
     )
-
-
-def _current_branch(repo: git.Repo) -> str | None:
-    """The branch being released, also on a detached CI checkout."""
-    return repo.branch() or environment.ci_branch()
-
-
-def _check_line(branch: str, target: Version) -> None:
-    """Keep a release on an ``N.x`` or ``N.M.x`` branch inside its line."""
-    match = _RANGE_RE.match(branch)
-    if match is None:
-        return
-    major = int(match["major"])
-    minor = int(match["minor"]) if match["minor"] is not None else None
-    if target.major != major or (minor is not None and target.minor != minor):
-        line = f"{major}.{minor}" if minor is not None else f"{major}"
-        raise CheckFailedError(
-            f"{target.pep440()} is outside the {line}.x line that {branch!r} "
-            "maintains. Release a smaller change, or release from the main branch."
-        )
-
-
-def _semver_plan(
-    config: Config, plan: BumpPlan, base: Version | None, baseline: str | None
-) -> tuple[BumpPlan, bool]:
-    """Raise the commit level to major when cargo semver-checks finds a break."""
-    if not config.semver_checks or baseline is None or base is None:
-        return plan, False
-    if plan.level == "major" or not semver_breaks(config, baseline):
-        return plan, False
-    return replace(plan, level="major"), True
-
-
-def _post_version(finals: dict[str, Version]) -> str:
-    """The next post release of the latest final release."""
-    last_final = latest_tag(finals)
-    if last_final is None:
-        raise CheckFailedError("a post release needs an earlier final release.")
-    latest = finals[last_final]
-    return replace(latest, post=(latest.post or 0) + 1).pep440()
 
 
 def plan_release(
@@ -348,7 +208,7 @@ def plan_release(
     :param use_forge: Read pull request titles, bodies and labels from the
         forge when it is reachable.
     :param post: Release the next post release of the latest final release.
-    :return: The plan.
+    :returns: The plan.
     :raises NothingToReleaseError: If nothing releasable happened since the last
         release and no override is given.
     :raises CheckFailedError: If the chosen version is not newer than the last
@@ -434,46 +294,6 @@ def plan_release(
     )
 
 
-def _since_last_final(
-    config: Config, repo: git.Repo, template: str, scope: str | None
-) -> tuple[dict[str, Version], list[git.Commit]]:
-    """Return the final release tags and the commits since the latest of them."""
-    merged = repo.tags_merged()
-    tags = release_tags(template, list(merged))
-    finals = {name: found for name, found in tags.items() if found.is_final}
-    last_final = latest_tag(finals)
-    scope_path = (config.root / scope) if scope else None
-    return finals, repo.commits(
-        merged[last_final] if last_final else None,
-        path=scope_path,
-        exclude=[] if scope_path else config.own_tag_folders(),
-    )
-
-
-def _maintained_branch(config: Config, repo: git.Repo, target: Version) -> str | None:
-    """Name the maintenance branch being released from, after checking its line."""
-    branch = _current_branch(repo)
-    if not branch or branch == config.branch or not maintenance_branch(config, branch):
-        return None
-    _check_line(branch, target)
-    return branch
-
-
-def _changelog_text(config: Config, package: str | None) -> str:
-    """Read the changelog a release would edit, or an empty string."""
-    changelog = changelog_path(config, package)
-    path = config.root / changelog if changelog else None
-    return path.read_text(encoding="utf-8") if path and path.is_file() else ""
-
-
-def _merge_entries(carried: list[Entry], derived: list[Entry]) -> list[Entry]:
-    """Put carried entries first and drop derived ones already carried."""
-    seen = {(entry.kind, entry.scope, entry.text) for entry in carried}
-    return carried + [
-        entry for entry in derived if (entry.kind, entry.scope, entry.text) not in seen
-    ]
-
-
 def write_release(config: Config, plan: ReleasePlan) -> list[str]:
     """
     Apply a plan to the working tree: changelog, committed targets and the
@@ -481,7 +301,7 @@ def write_release(config: Config, plan: ReleasePlan) -> list[str]:
 
     :param config: The loaded configuration.
     :param plan: The plan to apply.
-    :return: Paths that changed, relative to the project root.
+    :returns: Paths that changed, relative to the project root.
     """
     changed: list[str] = []
     changelog = changelog_path(config, plan.package)
@@ -507,18 +327,6 @@ def write_release(config: Config, plan: ReleasePlan) -> list[str]:
     return changed
 
 
-def _identity(repo: git.Repo) -> list[str]:
-    """Return ``-c`` options giving git an author when none is configured."""
-    if repo.git("config", "user.email", check=False):
-        return []
-    return [
-        "-c",
-        "user.name=github-actions[bot]",
-        "-c",
-        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-    ]
-
-
 def open_release_pr(
     config: Config,
     *,
@@ -542,7 +350,7 @@ def open_release_pr(
     :param pre: Make the release a pre-release of this kind.
     :param package: Package to release instead of the repository.
     :param post: Release the next post release of the latest final release.
-    :return: The plan, the pull request and whether it was newly opened.
+    :returns: The plan, the pull request and whether it was newly opened.
     :raises CheckFailedError: If the working tree has uncommitted changes or
         the command runs on a branch other than the release branch.
     :raises NothingToReleaseError: If ``HEAD`` is a merged release commit whose
@@ -620,18 +428,6 @@ def open_release_pr(
     return plan, existing, False
 
 
-_RELEASE_SUBJECT = re.compile(r"^release(?:\((?P<package>[^)]+)\))?: (?P<tag>\S+)")
-
-
-def _released_tag(repo: git.Repo, package: str | None) -> str | None:
-    """Read the tag named by the release commit at ``HEAD``, if it is one."""
-    for subject in (repo.subject(), repo.subject("HEAD^2")):
-        match = _RELEASE_SUBJECT.match(subject)
-        if match and (match["package"] or None) == package:
-            return match["tag"]
-    return None
-
-
 def tag_release(
     config: Config,
     *,
@@ -650,7 +446,7 @@ def tag_release(
     :param version: Version to tag by hand.
     :param package: Package to tag instead of the repository.
     :param push: Push the tag to ``origin`` when that remote exists.
-    :return: The tag name, the tagged commit and whether the tag was pushed.
+    :returns: The tag name, the tagged commit and whether the tag was pushed.
     :raises CheckFailedError: If there is nothing to tag or the tag is not newer
         than the last release.
     """
@@ -699,23 +495,6 @@ def tag_release(
     return name, sha, pushed
 
 
-def _tag_at_head(
-    config: Config, repo: git.Repo, package: str | None
-) -> tuple[str, Version]:
-    """Find the release tag that points at ``HEAD``."""
-    template, _scope = config.tag_and_scope(package)
-    output = repo.git("tag", "--points-at", "HEAD", check=False)
-    names: list[str] = output.split() if output else []
-    found = release_tags(template, names)
-    name = latest_tag(found)
-    if name is None:
-        raise CheckFailedError(
-            "HEAD has no release tag. Publish from the tagged release commit, "
-            "or run release --tag first."
-        )
-    return name, found[name]
-
-
 def forge_release(
     config: Config,
     *,
@@ -731,7 +510,7 @@ def forge_release(
     :param config: The loaded configuration.
     :param package: Package whose tag to release, or ``None``.
     :param files: Files to attach (GitHub only).
-    :return: The release's address, or ``None`` when none was created.
+    :returns: The release's address, or ``None`` when none was created.
     """
     if not config.forge_release:
         return None
@@ -768,7 +547,7 @@ def publish_release(
     :param config: The loaded configuration.
     :param package: Package to publish instead of the repository.
     :param dry_run: Run each tool's dry run instead of uploading.
-    :return: The tag and what ran.
+    :returns: The tag and what ran.
     :raises CheckFailedError: If ``HEAD`` is not a tagged release or a tool fails.
     """
     repo = _require_repo(config)
@@ -778,3 +557,240 @@ def publish_release(
         config, package=package, prerelease=not version.is_final, dry_run=dry_run
     )
     return name, done
+
+
+def _require_own_tag(config: Config, package: str | None) -> None:
+    # Refuse to release a package that follows the repository version.
+    if package is not None and config.package(package).tag is None:
+        raise ConfigError(
+            f"package {package!r} has no `tag` of its own, so it is released with "
+            "the repository. Run the release without -p, or give the package a "
+            "`tag` such as "
+            f'"{package}-v{{version}}".'
+        )
+
+
+def _require_repo(config: Config) -> git.Repo:
+    # Open the repository or fail with an environment error.
+    repo = config.repo
+    if repo is None or repo.head() is None:
+        raise EnvironmentProblemError("a release needs a git repository with commits.")
+    return repo
+
+
+def _pull_requests(
+    forge: forges.Forge | None, commits: list[git.Commit]
+) -> dict[int, PullRequest]:
+    # Read the pull requests behind squash commits, when the forge is reachable.
+    requests: dict[int, PullRequest] = {}
+    if forge is None or not forge.available():
+        return requests
+    for commit in commits:
+        parsed = parse_subject(commit.subject)
+        number = parsed.pull_request if parsed else None
+        if number is None or number in requests:
+            continue
+        found = forge.pull_request(number)
+        if found is not None:
+            requests[number] = found
+    return requests
+
+
+def _label_bump(
+    commits: list[git.Commit], requests: dict[int, PullRequest]
+) -> Level | None:
+    # Return the highest bump level asked for by pull request labels.
+    best: Level | None = None
+    for commit in commits:
+        parsed = parse_subject(commit.subject)
+        request = (
+            requests.get(parsed.pull_request)
+            if parsed and parsed.pull_request
+            else None
+        )
+        for label in request.labels if request else ():
+            level = _BUMP_LABELS.get(label)
+            if level and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
+                best = level
+    return best
+
+
+def _overrides(
+    version: str | None,
+    bump: str | None,
+    labelled: str | None,
+) -> tuple[str | None, str | None, str]:
+    # Settle which override applies.
+    #
+    # Returns: The explicit version or level, the bump level and where the choice
+    #     came from, in the order VERSION, ``--bump``, environment, label, commits.
+    if version is not None:
+        return version, bump, "VERSION"
+    if bump is not None:
+        return None, bump, "--bump"
+    from_env = environment.bump_override()
+    if from_env:
+        return from_env, None, "GITVERSIONED__BUMP"
+    if labelled:
+        return None, labelled, "label"
+    return None, None, "commits"
+
+
+def _level_text(
+    resolved: Resolved,
+    plan: BumpPlan,
+    *,
+    explicit: str | None,
+    bump: str | None,
+    source: str,
+    why: str = "commits",
+) -> str:
+    # Describe how the release level was chosen, for the plan report.
+    level = bump or (explicit if explicit in LEVEL_RANK else None)
+    if explicit and explicit not in LEVEL_RANK:
+        text = f"set by {source}"
+    elif level:
+        text = f"{level}, from {source}"
+    elif resolved.base is None:
+        text = "first release"
+    elif resolved.base.pre is not None:
+        text = f"final of {resolved.base.pep440()}"
+    else:
+        named = level_text(plan.level or "patch", resolved.base, shift=plan.shift)
+        text = f"{named}, from {why}"
+    if resolved.base is not None:
+        text += f", from {resolved.base.pep440()}"
+    return text
+
+
+def _release_files(config: Config, package: str | None) -> list[str]:
+    # List the files a release changes, relative to the project root.
+    files: list[str] = []
+    changelog = changelog_path(config, package)
+    if changelog:
+        files.append(changelog)
+    root = config.root.resolve()
+    files += [
+        item.path.resolve().relative_to(root).as_posix()
+        for item in discover(config, package=package)
+        if item.commit
+    ]
+    return files
+
+
+def _current_branch(repo: git.Repo) -> str | None:
+    # The branch being released, also on a detached CI checkout.
+    return repo.branch() or environment.ci_branch()
+
+
+def _check_line(branch: str, target: Version) -> None:
+    # Keep a release on an ``N.x`` or ``N.M.x`` branch inside its line.
+    match = _RANGE_RE.match(branch)
+    if match is None:
+        return
+    major = int(match["major"])
+    minor = int(match["minor"]) if match["minor"] is not None else None
+    if target.major != major or (minor is not None and target.minor != minor):
+        line = f"{major}.{minor}" if minor is not None else f"{major}"
+        raise CheckFailedError(
+            f"{target.pep440()} is outside the {line}.x line that {branch!r} "
+            "maintains. Release a smaller change, or release from the main branch."
+        )
+
+
+def _semver_plan(
+    config: Config, plan: BumpPlan, base: Version | None, baseline: str | None
+) -> tuple[BumpPlan, bool]:
+    # Raise the commit level to major when cargo semver-checks finds a break.
+    if not config.semver_checks or baseline is None or base is None:
+        return plan, False
+    if plan.level == "major" or not semver_breaks(config, baseline):
+        return plan, False
+    return replace(plan, level="major"), True
+
+
+def _post_version(finals: dict[str, Version]) -> str:
+    # The next post release of the latest final release.
+    last_final = latest_tag(finals)
+    if last_final is None:
+        raise CheckFailedError("a post release needs an earlier final release.")
+    latest = finals[last_final]
+    return replace(latest, post=(latest.post or 0) + 1).pep440()
+
+
+def _since_last_final(
+    config: Config, repo: git.Repo, template: str, scope: str | None
+) -> tuple[dict[str, Version], list[git.Commit]]:
+    # Return the final release tags and the commits since the latest of them.
+    merged = repo.tags_merged()
+    tags = release_tags(template, list(merged))
+    finals = {name: found for name, found in tags.items() if found.is_final}
+    last_final = latest_tag(finals)
+    scope_path = (config.root / scope) if scope else None
+    return finals, repo.commits(
+        merged[last_final] if last_final else None,
+        path=scope_path,
+        exclude=[] if scope_path else config.own_tag_folders(),
+    )
+
+
+def _maintained_branch(config: Config, repo: git.Repo, target: Version) -> str | None:
+    # Name the maintenance branch being released from, after checking its line.
+    branch = _current_branch(repo)
+    if not branch or branch == config.branch or not maintenance_branch(config, branch):
+        return None
+    _check_line(branch, target)
+    return branch
+
+
+def _changelog_text(config: Config, package: str | None) -> str:
+    # Read the changelog a release would edit, or an empty string.
+    changelog = changelog_path(config, package)
+    path = config.root / changelog if changelog else None
+    return path.read_text(encoding="utf-8") if path and path.is_file() else ""
+
+
+def _merge_entries(carried: list[Entry], derived: list[Entry]) -> list[Entry]:
+    # Put carried entries first and drop derived ones already carried.
+    seen = {(entry.kind, entry.scope, entry.text) for entry in carried}
+    return carried + [
+        entry for entry in derived if (entry.kind, entry.scope, entry.text) not in seen
+    ]
+
+
+def _identity(repo: git.Repo) -> list[str]:
+    # Return ``-c`` options giving git an author when none is configured.
+    if repo.git("config", "user.email", check=False):
+        return []
+    return [
+        "-c",
+        "user.name=github-actions[bot]",
+        "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+    ]
+
+
+def _released_tag(repo: git.Repo, package: str | None) -> str | None:
+    # Read the tag named by the release commit at ``HEAD``, if it is one.
+    for subject in (repo.subject(), repo.subject("HEAD^2")):
+        match = _RELEASE_SUBJECT.match(subject)
+        if match and (match["package"] or None) == package:
+            return match["tag"]
+    return None
+
+
+def _tag_at_head(
+    config: Config, repo: git.Repo, package: str | None
+) -> tuple[str, Version]:
+    # Find the release tag that points at ``HEAD``.
+    template, _scope = config.tag_and_scope(package)
+    output = repo.git("tag", "--points-at", "HEAD", check=False)
+    names: list[str] = output.split() if output else []
+    found = release_tags(template, names)
+    name = latest_tag(found)
+    if name is None:
+        raise CheckFailedError(
+            "HEAD has no release tag. Publish from the tagged release commit, "
+            "or run release --tag first."
+        )
+    return name, found[name]

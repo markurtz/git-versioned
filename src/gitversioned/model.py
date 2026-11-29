@@ -32,19 +32,30 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 
 from gitversioned.errors import ConfigError
 
 __all__ = ["BuildType", "Level", "LevelName", "PreKind", "Standard", "Version"]
 
 BuildType = Literal["release", "dev", "nightly"]
+
+
 Level = Literal["major", "minor", "patch"]
+
+
 LevelName = Literal["major", "minor", "patch", "none"]
+
+
 PreKind = Literal["alpha", "beta", "rc"]
+
+
 Standard = Literal["pep440", "semver"]
 
-_PRE_ALIASES: dict[str, PreKind] = {
+
+_PRE_ALIASES: Annotated[
+    dict[str, PreKind], "Every accepted spelling of a pre-release kind"
+] = {
     "a": "alpha",
     "alpha": "alpha",
     "b": "beta",
@@ -54,10 +65,25 @@ _PRE_ALIASES: dict[str, PreKind] = {
     "pre": "rc",
     "preview": "rc",
 }
-_PRE_PEP440: dict[str, str] = {"alpha": "a", "beta": "b", "rc": "rc"}
-_PRE_ORDER: dict[str, int] = {"alpha": 0, "beta": 1, "rc": 2}
 
-_VERSION_RE = re.compile(
+
+_PRE_PEP440: Annotated[dict[str, str], "PEP 440 letter per pre-release kind"] = {
+    "alpha": "a",
+    "beta": "b",
+    "rc": "rc",
+}
+
+
+_PRE_ORDER: Annotated[dict[str, int], "Sort order of the pre-release kinds"] = {
+    "alpha": 0,
+    "beta": 1,
+    "rc": 2,
+}
+
+
+_VERSION_RE: Annotated[
+    re.Pattern[str], "A version or tag body in PEP 440 or SemVer spelling"
+] = re.compile(
     r"""
     ^v?
     (?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)
@@ -105,7 +131,7 @@ class Version:
 
         :param text: Text such as ``1.2.3``, ``v1.3.0-rc.1``, ``1.3.0rc1`` or
             ``1.2.1.dev20261125+abc1234``.
-        :return: The parsed version.
+        :returns: The parsed version.
         :raises ConfigError: If the text is not a recognised version.
         """
         found = cls.try_parse(text)
@@ -122,7 +148,7 @@ class Version:
         Parse a version spelling, returning ``None`` when it does not match.
 
         :param text: Candidate version text.
-        :return: The parsed version, or ``None``.
+        :returns: The parsed version, or ``None``.
         """
         match = _VERSION_RE.match(text.strip())
         if match is None:
@@ -183,7 +209,7 @@ class Version:
         Return the next plain release at the given level.
 
         :param level: Which part to raise.
-        :return: A plain ``X.Y.Z`` version.
+        :returns: A plain ``X.Y.Z`` version.
         """
         if level == "major":
             return Version(self.major + 1, 0, 0)
@@ -193,7 +219,7 @@ class Version:
 
     def pep440(self) -> str:
         """
-        :return: The PEP 440 spelling, such as ``1.3.0rc1.dev20261125+abc1234``.
+        :returns: The PEP 440 spelling, such as ``1.3.0rc1.dev20261125+abc1234``.
         """
         text = f"{self.major}.{self.minor}.{self.patch}"
         if self.pre is not None:
@@ -208,7 +234,7 @@ class Version:
 
     def semver(self) -> str:
         """
-        :return: The SemVer spelling, such as ``1.3.0-rc.1`` or
+        :returns: The SemVer spelling, such as ``1.3.0-rc.1`` or
             ``1.2.1-dev.20261125+abc1234``.
         """
         text = f"{self.major}.{self.minor}.{self.patch}"
@@ -228,7 +254,7 @@ class Version:
 
     def tag_spelling(self) -> str:
         """
-        :return: The spelling used in tag names: SemVer, except that a post
+        :returns: The spelling used in tag names: SemVer, except that a post
             release keeps PEP 440's ``.postN``, since build metadata cannot tell
             two tags apart.
         """
@@ -241,7 +267,7 @@ class Version:
         Print the version in the given standard.
 
         :param standard: ``pep440`` or ``semver``.
-        :return: The version text.
+        :returns: The version text.
         """
         return self.pep440() if standard == "pep440" else self.semver()
 
@@ -252,7 +278,7 @@ class Version:
         A development build sorts before its release, a pre-release sorts before
         the final, and a final sorts last for the same ``X.Y.Z``.
 
-        :return: A tuple usable with ``sorted`` and ``max``.
+        :returns: A tuple usable with ``sorted`` and ``max``.
         """
         if self.pre is not None:
             pre_rank, pre_num = _PRE_ORDER[self.pre[0]], self.pre[1]

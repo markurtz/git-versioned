@@ -39,7 +39,7 @@ import re
 import string
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from gitversioned.commits import (
     NO_RELEASE_TYPES,
@@ -54,7 +54,6 @@ from gitversioned.model import Version
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
-
 __all__ = [
     "KINDS",
     "MIGRATIONS",
@@ -67,7 +66,9 @@ __all__ = [
     "render_section",
 ]
 
-KINDS: tuple[str, ...] = (
+KINDS: Annotated[
+    tuple[str, ...], "Keep a Changelog headings, in the order they are printed"
+] = (
     "Added",
     "Changed",
     "Deprecated",
@@ -75,30 +76,63 @@ KINDS: tuple[str, ...] = (
     "Fixed",
     "Security",
 )
-_TYPE_KIND: dict[str, str] = {
+
+
+_TYPE_KIND: Annotated[
+    dict[str, str], "Heading per commit type; other types go under Changed"
+] = {
     "feat": "Added",
     "fix": "Fixed",
     "deprecate": "Deprecated",
     "security": "Security",
     "remove": "Removed",
 }
-MIGRATIONS = "Migrations"
-_FOOTER_RE = re.compile(
-    r"^BREAKING[ -]CHANGE:\s*(?P<text>.+?)(?=\n\s*\n|\n[\w-]+: |\Z)", re.M | re.S
+
+
+MIGRATIONS: Annotated[str, "Heading for the notes of BREAKING CHANGE footers"] = (
+    "Migrations"
 )
-_HEADER = (
+
+
+_FOOTER_RE: Annotated[re.Pattern[str], "The text of a BREAKING CHANGE footer"] = (
+    re.compile(
+        r"^BREAKING[ -]CHANGE:\s*(?P<text>.+?)(?=\n\s*\n|\n[\w-]+: |\Z)", re.M | re.S
+    )
+)
+
+
+_HEADER: Annotated[str, "Top of a new changelog file"] = (
     "# Changelog\n\n"
     "All notable changes to this project are documented in this file.\n"
     "The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) "
     "and the project follows [Semantic Versioning](https://semver.org/).\n\n"
 )
-_SECTION_RE = re.compile(r"(?m)^## \[?(?P<version>[^\]\s]+)\]?.*$")
-_UNRELEASED = "unreleased"
-_BULLET_RE = re.compile(
+
+
+_SECTION_RE: Annotated[re.Pattern[str], "The heading line of a release section"] = (
+    re.compile(r"(?m)^## \[?(?P<version>[^\]\s]+)\]?.*$")
+)
+
+
+_UNRELEASED: Annotated[str, "Name of the section that collects upcoming changes"] = (
+    "unreleased"
+)
+
+
+_BULLET_RE: Annotated[
+    re.Pattern[str], "One rendered entry, read back into its parts"
+] = re.compile(
     r"^\s*[-*]\s+(?:\*\*(?P<scope>[^*:]+)\*\*:\s+)?(?P<breaking>\*\*Breaking:\*\*\s+)?"
     r"(?P<text>.+?)(?:\s+\((?:\[#(?P<link>\d+)\]\([^)]*\)|#(?P<plain>\d+))\))?\s*$"
 )
-_BLOCK_RE = re.compile(r"(?ims)^#{2,3}\s+changelog\s*$\n(?P<body>.*?)(?=^#{1,2}\s|\Z)")
+
+
+_BLOCK_RE: Annotated[re.Pattern[str], "A Changelog block in a pull request body"] = (
+    re.compile(r"(?ims)^#{2,3}\s+changelog\s*$\n(?P<body>.*?)(?=^#{1,2}\s|\Z)")
+)
+
+
+_Links = tuple[str | None, str]
 
 
 @dataclass(frozen=True)
@@ -143,7 +177,7 @@ class Style:
     @classmethod
     def from_config(cls, config: Config) -> Style:
         """
-        :return: The style a configuration asks for.
+        :returns: The style a configuration asks for.
         :raises ConfigError: If the template file cannot be read.
         """
         text = None
@@ -177,7 +211,7 @@ class Style:
 
     def kind_of(self, commit_type: str) -> str | None:
         """
-        :return: The heading for a commit type, or ``None`` when it is hidden.
+        :returns: The heading for a commit type, or ``None`` when it is hidden.
         """
         chosen = self.sections.get(commit_type)
         if chosen is False:
@@ -187,66 +221,6 @@ class Style:
         if commit_type in NO_RELEASE_TYPES:
             return None
         return _TYPE_KIND.get(commit_type, "Changed")
-
-
-def _from_block(
-    body: str,
-    default_kind: str,
-    scope: str | None,
-    number: int | None,
-    kinds: tuple[str, ...] = KINDS,
-) -> list[Entry]:
-    """Read the entries of a ``## Changelog`` block in a pull request body."""
-    match = _BLOCK_RE.search(body.replace("\r\n", "\n"))
-    if match is None:
-        return []
-    entries: list[Entry] = []
-    kind = default_kind
-    for line in match["body"].splitlines():
-        heading = re.match(r"^#{3,4}\s+(?P<kind>\w[\w ]*?)\s*$", line.strip())
-        if heading:
-            name = _known_kind(heading["kind"], kinds)
-            kind = name or kind
-            continue
-        bullet = re.match(r"^\s*[-*]\s+(?P<text>.+)$", line)
-        if bullet:
-            entries.append(Entry(kind, scope, bullet["text"].strip(), number))
-    return entries
-
-
-def _known_kind(name: str, kinds: tuple[str, ...]) -> str | None:
-    """Match a heading to a known kind, ignoring case."""
-    return next(
-        (kind for kind in (*kinds, MIGRATIONS) if kind.lower() == name.lower()), None
-    )
-
-
-def _migration(body: str) -> str | None:
-    """Read the text of a ``BREAKING CHANGE:`` footer."""
-    found = _FOOTER_RE.search(body.replace("\r\n", "\n"))
-    return " ".join(found["text"].split()) if found else None
-
-
-def _lookup(
-    commit: Commit, known: dict[int, PullRequest]
-) -> tuple[ParsedCommit | None, int | None, PullRequest | None]:
-    """Parse a commit, preferring its pull request's title when there is one."""
-    parsed = parse_subject(commit.subject, commit.body, commit.sha)
-    number = parsed.pull_request if parsed else pr_number(commit.subject)
-    request = known.get(number) if number is not None else None
-    if request is not None:
-        retitled = parse_subject(request.title, request.body)
-        if retitled is not None:
-            parsed = retitled
-    return parsed, number, request
-
-
-def _kind_for(style: Style, parsed: ParsedCommit) -> str | None:
-    """The heading of a parsed commit; hidden types still show when breaking."""
-    kind = style.kind_of(parsed.type)
-    if kind is None and parsed.breaking:
-        return _TYPE_KIND.get(parsed.type, "Changed")
-    return kind
 
 
 def entries_from_commits(
@@ -263,7 +237,7 @@ def entries_from_commits(
     :param commits: Commits since the previous release, newest first.
     :param pull_requests: Pull requests by number, when the forge was reachable.
     :param style: Section headings per type; the defaults when ``None``.
-    :return: Entries in commit order, oldest first, with hidden types left out.
+    :returns: Entries in commit order, oldest first, with hidden types left out.
     """
     style = style or Style()
     known = pull_requests or {}
@@ -287,83 +261,6 @@ def entries_from_commits(
     return entries
 
 
-_Links = tuple[str | None, str]
-
-
-def _bullet(entry: Entry, links: _Links, *, scope: bool = True) -> str:
-    """Render one entry; ``links`` is the pull request address base and sign."""
-    text = entry.text
-    if entry.breaking:
-        text = f"**Breaking:** {text}"
-    if scope and entry.scope:
-        text = f"**{entry.scope}**: {text}"
-    if entry.pull_request is not None:
-        base, sign = links
-        link = (
-            f"[{sign}{entry.pull_request}]({base}/{entry.pull_request})"
-            if base
-            else f"{sign}{entry.pull_request}"
-        )
-        text += f" ({link})"
-    return f"- {text}"
-
-
-def _by_kind(
-    entries: list[Entry],
-    kinds: tuple[str, ...],
-    level: str,
-    links: _Links,
-    *,
-    scope: bool,
-) -> list[str]:
-    """Render entries grouped under kind headings."""
-    lines: list[str] = []
-    for kind in kinds:
-        chosen = [entry for entry in entries if entry.kind == kind]
-        if not chosen:
-            continue
-        chosen.sort(
-            key=lambda entry: (
-                not entry.breaking,
-                entry.scope is None,
-                entry.scope or "",
-            )
-        )
-        lines += [f"{level} {kind}", ""]
-        lines += [_bullet(entry, links, scope=scope) for entry in chosen]
-        lines.append("")
-    return lines
-
-
-def _body(entries: list[Entry], style: Style, links: _Links) -> list[str]:
-    """Render the entries of a section, without the heading or migrations."""
-    changes = [entry for entry in entries if entry.kind != MIGRATIONS]
-    kinds = (
-        *style.kinds,
-        *dict.fromkeys(
-            entry.kind for entry in changes if entry.kind not in style.kinds
-        ),
-    )
-    if style.layout != "scope":
-        return _by_kind(changes, kinds, "###", links, scope=True)
-    lines: list[str] = []
-    scopes = sorted({entry.scope for entry in changes if entry.scope})
-    for name in [*scopes, None]:
-        group = [entry for entry in changes if entry.scope == name]
-        if group:
-            lines += [f"### {name or 'General'}", ""]
-            lines += _by_kind(group, kinds, "####", links, scope=False)
-    return lines
-
-
-def _migrations(entries: list[Entry], links: _Links) -> list[str]:
-    """Render the Migrations list."""
-    chosen = [entry for entry in entries if entry.kind == MIGRATIONS]
-    if not chosen:
-        return []
-    return [f"### {MIGRATIONS}", "", *(_bullet(entry, links) for entry in chosen), ""]
-
-
 def render_section(
     version: Version,
     entries: list[Entry],
@@ -385,7 +282,7 @@ def render_section(
     :param tag: Tag of the release, for a template's ``$tag``.
     :param previous: Tag of the previous release, for ``$previous`` and
         ``$compare``.
-    :return: Markdown ending in a newline.
+    :returns: Markdown ending in a newline.
     """
     style = style or Style()
     links = (f"{repo_url}/{style.pr_path}" if repo_url else None, style.pr_sign)
@@ -426,16 +323,6 @@ def render_section(
     return "\n".join(lines)
 
 
-def _sections(text: str) -> list[tuple[str, int, int]]:
-    """List the release sections of a changelog with their spans."""
-    matches = list(_SECTION_RE.finditer(text))
-    sections: list[tuple[str, int, int]] = []
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        sections.append((match["version"], match.start(), end))
-    return sections
-
-
 def carried_entries(
     text: str, version: Version, kinds: tuple[str, ...] = KINDS
 ) -> list[Entry]:
@@ -450,7 +337,7 @@ def carried_entries(
 
     :param text: Current changelog content.
     :param version: Version being released.
-    :return: Entries in file order.
+    :returns: Entries in file order.
     """
     entries: list[Entry] = []
     for name, start, end in _sections(text):
@@ -467,42 +354,6 @@ def carried_entries(
     return entries
 
 
-def _parse_entries(body: str, kinds: tuple[str, ...] = KINDS) -> list[Entry]:
-    """Read the bullets of a rendered section back into entries."""
-    entries: list[Entry] = []
-    kind = "Changed"
-    heading_scope: str | None = None
-    for line in body.splitlines():
-        heading = re.match(
-            r"^(?P<level>#{3,4})\s+(?P<name>[\w-][\w -]*?)\s*$", line.strip()
-        )
-        if heading:
-            name = heading["name"]
-            known = _known_kind(name, kinds)
-            if known:
-                kind = known
-                if heading["level"] == "###":
-                    heading_scope = None
-            elif name != "General":
-                heading_scope = name
-            else:
-                heading_scope = None
-            continue
-        bullet = _BULLET_RE.match(line)
-        if bullet:
-            number = bullet["link"] or bullet["plain"]
-            entries.append(
-                Entry(
-                    kind,
-                    bullet["scope"] or heading_scope,
-                    bullet["text"].strip(),
-                    int(number) if number else None,
-                    breaking=bool(bullet["breaking"]),
-                )
-            )
-    return entries
-
-
 def insert_section(text: str, version: Version, section: str) -> str:
     """
     Put a release section into a changelog, touching nothing else.
@@ -513,7 +364,7 @@ def insert_section(text: str, version: Version, section: str) -> str:
     :param text: Current changelog content; empty for a new file.
     :param version: Version of the section.
     :param section: Rendered section.
-    :return: The new changelog content.
+    :returns: The new changelog content.
     """
     if not text.strip():
         text = _HEADER
@@ -547,7 +398,7 @@ def read_section(path: Path, version: Version) -> str | None:
 
     :param path: Changelog file.
     :param version: Version to find.
-    :return: The section text, or ``None``.
+    :returns: The section text, or ``None``.
     """
     if not path.is_file():
         return None
@@ -556,3 +407,183 @@ def read_section(path: Path, version: Version) -> str | None:
         if Version.try_parse(name) == version:
             return text[start:end].strip() + "\n"
     return None
+
+
+def _from_block(
+    body: str,
+    default_kind: str,
+    scope: str | None,
+    number: int | None,
+    kinds: tuple[str, ...] = KINDS,
+) -> list[Entry]:
+    # Read the entries of a ``## Changelog`` block in a pull request body.
+    match = _BLOCK_RE.search(body.replace("\r\n", "\n"))
+    if match is None:
+        return []
+    entries: list[Entry] = []
+    kind = default_kind
+    for line in match["body"].splitlines():
+        heading = re.match(r"^#{3,4}\s+(?P<kind>\w[\w ]*?)\s*$", line.strip())
+        if heading:
+            name = _known_kind(heading["kind"], kinds)
+            kind = name or kind
+            continue
+        bullet = re.match(r"^\s*[-*]\s+(?P<text>.+)$", line)
+        if bullet:
+            entries.append(Entry(kind, scope, bullet["text"].strip(), number))
+    return entries
+
+
+def _known_kind(name: str, kinds: tuple[str, ...]) -> str | None:
+    # Match a heading to a known kind, ignoring case.
+    return next(
+        (kind for kind in (*kinds, MIGRATIONS) if kind.lower() == name.lower()), None
+    )
+
+
+def _migration(body: str) -> str | None:
+    # Read the text of a ``BREAKING CHANGE:`` footer.
+    found = _FOOTER_RE.search(body.replace("\r\n", "\n"))
+    return " ".join(found["text"].split()) if found else None
+
+
+def _lookup(
+    commit: Commit, known: dict[int, PullRequest]
+) -> tuple[ParsedCommit | None, int | None, PullRequest | None]:
+    # Parse a commit, preferring its pull request's title when there is one.
+    parsed = parse_subject(commit.subject, commit.body, commit.sha)
+    number = parsed.pull_request if parsed else pr_number(commit.subject)
+    request = known.get(number) if number is not None else None
+    if request is not None:
+        retitled = parse_subject(request.title, request.body)
+        if retitled is not None:
+            parsed = retitled
+    return parsed, number, request
+
+
+def _kind_for(style: Style, parsed: ParsedCommit) -> str | None:
+    # The heading of a parsed commit; hidden types still show when breaking.
+    kind = style.kind_of(parsed.type)
+    if kind is None and parsed.breaking:
+        return _TYPE_KIND.get(parsed.type, "Changed")
+    return kind
+
+
+def _bullet(entry: Entry, links: _Links, *, scope: bool = True) -> str:
+    # Render one entry; ``links`` is the pull request address base and sign.
+    text = entry.text
+    if entry.breaking:
+        text = f"**Breaking:** {text}"
+    if scope and entry.scope:
+        text = f"**{entry.scope}**: {text}"
+    if entry.pull_request is not None:
+        base, sign = links
+        link = (
+            f"[{sign}{entry.pull_request}]({base}/{entry.pull_request})"
+            if base
+            else f"{sign}{entry.pull_request}"
+        )
+        text += f" ({link})"
+    return f"- {text}"
+
+
+def _by_kind(
+    entries: list[Entry],
+    kinds: tuple[str, ...],
+    level: str,
+    links: _Links,
+    *,
+    scope: bool,
+) -> list[str]:
+    # Render entries grouped under kind headings.
+    lines: list[str] = []
+    for kind in kinds:
+        chosen = [entry for entry in entries if entry.kind == kind]
+        if not chosen:
+            continue
+        chosen.sort(
+            key=lambda entry: (
+                not entry.breaking,
+                entry.scope is None,
+                entry.scope or "",
+            )
+        )
+        lines += [f"{level} {kind}", ""]
+        lines += [_bullet(entry, links, scope=scope) for entry in chosen]
+        lines.append("")
+    return lines
+
+
+def _body(entries: list[Entry], style: Style, links: _Links) -> list[str]:
+    # Render the entries of a section, without the heading or migrations.
+    changes = [entry for entry in entries if entry.kind != MIGRATIONS]
+    kinds = (
+        *style.kinds,
+        *dict.fromkeys(
+            entry.kind for entry in changes if entry.kind not in style.kinds
+        ),
+    )
+    if style.layout != "scope":
+        return _by_kind(changes, kinds, "###", links, scope=True)
+    lines: list[str] = []
+    scopes = sorted({entry.scope for entry in changes if entry.scope})
+    for name in [*scopes, None]:
+        group = [entry for entry in changes if entry.scope == name]
+        if group:
+            lines += [f"### {name or 'General'}", ""]
+            lines += _by_kind(group, kinds, "####", links, scope=False)
+    return lines
+
+
+def _migrations(entries: list[Entry], links: _Links) -> list[str]:
+    # Render the Migrations list.
+    chosen = [entry for entry in entries if entry.kind == MIGRATIONS]
+    if not chosen:
+        return []
+    return [f"### {MIGRATIONS}", "", *(_bullet(entry, links) for entry in chosen), ""]
+
+
+def _sections(text: str) -> list[tuple[str, int, int]]:
+    # List the release sections of a changelog with their spans.
+    matches = list(_SECTION_RE.finditer(text))
+    sections: list[tuple[str, int, int]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        sections.append((match["version"], match.start(), end))
+    return sections
+
+
+def _parse_entries(body: str, kinds: tuple[str, ...] = KINDS) -> list[Entry]:
+    # Read the bullets of a rendered section back into entries.
+    entries: list[Entry] = []
+    kind = "Changed"
+    heading_scope: str | None = None
+    for line in body.splitlines():
+        heading = re.match(
+            r"^(?P<level>#{3,4})\s+(?P<name>[\w-][\w -]*?)\s*$", line.strip()
+        )
+        if heading:
+            name = heading["name"]
+            known = _known_kind(name, kinds)
+            if known:
+                kind = known
+                if heading["level"] == "###":
+                    heading_scope = None
+            elif name != "General":
+                heading_scope = name
+            else:
+                heading_scope = None
+            continue
+        bullet = _BULLET_RE.match(line)
+        if bullet:
+            number = bullet["link"] or bullet["plain"]
+            entries.append(
+                Entry(
+                    kind,
+                    bullet["scope"] or heading_scope,
+                    bullet["text"].strip(),
+                    int(number) if number else None,
+                    breaking=bool(bullet["breaking"]),
+                )
+            )
+    return entries

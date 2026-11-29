@@ -42,6 +42,7 @@ from typing import Annotated, overload
 from gitversioned import environment
 
 __all__ = [
+    "ARCHIVE_FILE",
     "ArchiveInfo",
     "Commit",
     "Repo",
@@ -53,13 +54,27 @@ __all__ = [
 ARCHIVE_FILE: Annotated[str, "File that git archive fills in on export"] = (
     ".git_archival.txt"
 )
+
+
 _CHANGING_COMMANDS: Annotated[
     frozenset[str], "git commands after which cached answers are stale"
 ] = frozenset({"add", "checkout", "commit", "fetch", "push", "reset", "tag"})
-_FIELD_SEP = "\x1f"
-_RECORD_SEP = "\x1e"
-_STATUS_PREFIX = 3
-_DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<sha>[0-9a-f]+)$")
+
+
+_FIELD_SEP: Annotated[str, "Separator between the fields of one git record"] = "\x1f"
+
+
+_RECORD_SEP: Annotated[str, "Separator between git records"] = "\x1e"
+
+
+_STATUS_PREFIX: Annotated[
+    int, "Length of the state columns of a porcelain status line"
+] = 3
+
+
+_DESCRIBE_RE: Annotated[
+    re.Pattern[str], "The output of git describe: tag, distance and hash"
+] = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<sha>[0-9a-f]+)$")
 
 
 def run(args: list[str], cwd: Path, *, check: bool = True) -> str | None:
@@ -145,7 +160,7 @@ class Repo:
         Open the repository containing a folder.
 
         :param cwd: Any folder inside the work tree.
-        :return: The repository, or ``None`` when git is missing or the folder is
+        :returns: The repository, or ``None`` when git is missing or the folder is
             not in a work tree.
         """
         if not cwd.is_dir():
@@ -166,7 +181,7 @@ class Repo:
 
         :param args: Arguments after ``git``.
         :param check: When False, failure returns ``None``.
-        :return: The command output.
+        :returns: The command output.
         """
         if args and args[0] in _CHANGING_COMMANDS:
             self._cache.clear()
@@ -174,14 +189,14 @@ class Repo:
 
     def head(self) -> str | None:
         """
-        :return: The full hash of ``HEAD``, or ``None`` in a repository with no
+        :returns: The full hash of ``HEAD``, or ``None`` in a repository with no
             commits.
         """
         return self._once("rev-parse", "--verify", "-q", "HEAD")
 
     def head_date(self) -> datetime | None:
         """
-        :return: The committer date of ``HEAD`` in UTC.
+        :returns: The committer date of ``HEAD`` in UTC.
         """
         stamp = self.git("log", "-1", "--format=%ct", check=False)
         if not stamp:
@@ -190,20 +205,20 @@ class Repo:
 
     def subject(self, ref: str = "HEAD") -> str:
         """
-        :return: The subject line of a commit, or an empty string when the ref
+        :returns: The subject line of a commit, or an empty string when the ref
             does not exist.
         """
         return self.git("log", "-1", "--format=%s", ref, check=False) or ""
 
     def branch(self) -> str | None:
         """
-        :return: The current branch name, or ``None`` on a detached ``HEAD``.
+        :returns: The current branch name, or ``None`` on a detached ``HEAD``.
         """
         return self._once("symbolic-ref", "--short", "-q", "HEAD")
 
     def origin(self) -> str | None:
         """
-        :return: The address of the ``origin`` remote, or ``None`` without one.
+        :returns: The address of the ``origin`` remote, or ``None`` without one.
         """
         return self._once("remote", "get-url", "origin")
 
@@ -214,7 +229,7 @@ class Repo:
         Annotated tags are peeled, so the hash is always a commit.
 
         :param ref: Ref the tags must be reachable from.
-        :return: Tag name to commit hash.
+        :returns: Tag name to commit hash.
         """
         out = self._once(
             "for-each-ref",
@@ -232,7 +247,7 @@ class Repo:
 
     def all_tags(self) -> list[str]:
         """
-        :return: Every tag name in the repository.
+        :returns: Every tag name in the repository.
         """
         return self._once("tag", "--list", default="").splitlines()
 
@@ -242,7 +257,7 @@ class Repo:
 
         :param since: Commit or tag to count from; ``None`` counts all history.
         :param ref: Ref to count to.
-        :return: Number of commits.
+        :returns: Number of commits.
         """
         spec = f"{since}..{ref}" if since else ref
         out = self.git("rev-list", "--count", spec, check=False)
@@ -263,7 +278,7 @@ class Repo:
         :param path: Only commits touching this folder, for a package.
         :param exclude: Folders whose commits do not count, for packages that
             carry their own tags.
-        :return: The commits.
+        :returns: The commits.
         """
         spec = f"{since}..{ref}" if since else ref
         args = ["log", f"--format=%H{_FIELD_SEP}%s{_FIELD_SEP}%b{_RECORD_SEP}", spec]
@@ -290,7 +305,7 @@ class Repo:
 
         Untracked files do not count, matching ``git describe --dirty``.
 
-        :return: Paths with staged or unstaged changes.
+        :returns: Paths with staged or unstaged changes.
         """
         out = self.git(
             "status", "--porcelain=v1", "--untracked-files=no", "-z", check=False
@@ -314,13 +329,13 @@ class Repo:
 
         :param path: Path relative to the repository root.
         :param ref: Commit to read from.
-        :return: The file text, or ``None`` when it does not exist there.
+        :returns: The file text, or ``None`` when it does not exist there.
         """
         return self.git("show", f"{ref}:{path}", check=False)
 
     def tracked_files(self) -> list[str]:
         """
-        :return: Tracked and untracked-but-not-ignored files, relative to the root.
+        :returns: Tracked and untracked-but-not-ignored files, relative to the root.
         """
         return self._once(
             "ls-files", "--cached", "--others", "--exclude-standard", default=""
@@ -331,7 +346,7 @@ class Repo:
         Tell whether git tracks anything in a folder.
 
         :param folder: Folder inside the work tree.
-        :return: True when at least one tracked file lies in the folder.
+        :returns: True when at least one tracked file lies in the folder.
         """
         out = self.git("ls-files", "--", self.relative(folder) or ".", check=False)
         return bool(out)
@@ -341,7 +356,7 @@ class Repo:
         Express a path relative to the repository root with forward slashes.
 
         :param path: Absolute path inside the work tree.
-        :return: The relative path.
+        :returns: The relative path.
         """
         return path.resolve().relative_to(self.top).as_posix()
 
@@ -366,7 +381,7 @@ def read_archive(root: Path) -> ArchiveInfo | None:
     ``ref_names``) are accepted. A file that was never expanded is ignored.
 
     :param root: Folder holding ``.git_archival.txt``.
-    :return: The archive details, or ``None`` when absent or unexpanded.
+    :returns: The archive details, or ``None`` when absent or unexpanded.
     """
     path = root / ARCHIVE_FILE
     if not path.is_file():
@@ -397,8 +412,26 @@ def read_archive(root: Path) -> ArchiveInfo | None:
     return ArchiveInfo(sha=sha, tags=tuple(tags), distance=distance, date=date)
 
 
+def read_sdist_version(root: Path) -> str | None:
+    """
+    Read the version recorded in an unpacked source distribution.
+
+    :param root: Folder that may hold ``PKG-INFO``.
+    :returns: The ``Version`` field, or ``None``.
+    """
+    path = root / "PKG-INFO"
+    if not path.is_file():
+        return None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("Version:"):
+            return line.partition(":")[2].strip() or None
+        if not line.strip():
+            break
+    return None
+
+
 def _archive_tags(values: dict[str, str]) -> tuple[list[str], int]:
-    """Read the tag names and the distance from expanded archive fields."""
+    # Read the tag names and the distance from expanded archive fields.
     tags: list[str] = []
     distance = 0
     describe = values.get("describe-name", "")
@@ -416,21 +449,3 @@ def _archive_tags(values: dict[str, str]) -> tuple[list[str], int]:
     if exact:
         distance = 0
     return list(dict.fromkeys(exact + tags)), distance
-
-
-def read_sdist_version(root: Path) -> str | None:
-    """
-    Read the version recorded in an unpacked source distribution.
-
-    :param root: Folder that may hold ``PKG-INFO``.
-    :return: The ``Version`` field, or ``None``.
-    """
-    path = root / "PKG-INFO"
-    if not path.is_file():
-        return None
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("Version:"):
-            return line.partition(":")[2].strip() or None
-        if not line.strip():
-            break
-    return None

@@ -44,7 +44,7 @@ def build_package(config: Config, build_root: Path) -> str | None:
 
     :param config: The loaded configuration.
     :param build_root: Folder being built.
-    :return: The package name, or ``None`` for the repository itself.
+    :returns: The package name, or ``None`` for the repository itself.
     """
     for name, item in config.packages.items():
         folder = (config.root / item.path).resolve()
@@ -65,7 +65,7 @@ def resolve_for_build(
 
     :param root: Project folder being built.
     :param write: Write the generated ``version.py`` when the project has one.
-    :return: The resolved version and the files written, relative to ``root``.
+    :returns: The resolved version and the files written, relative to ``root``.
     """
     configure_build_logging()
     build_root = Path(root).resolve()

@@ -66,13 +66,18 @@ __all__ = [
 
 SpanKind = Literal["version", "req", "date"]
 
+
 _DOCKER_NAMES: Annotated[tuple[str, ...], "Base names of container build files"] = (
     "Dockerfile",
     "Containerfile",
 )
+
+
 _DOCKER_LABEL: Annotated[re.Pattern[str], "A literal OCI version label"] = re.compile(
     r"""org\.opencontainers\.image\.version\s*=\s*(?P<q>["']?)(?P<value>[^"'\s\\]+)(?P=q)"""
 )
+
+
 _NPM_DEPENDENCY_TABLES: Annotated[
     tuple[str, ...], "package.json tables that hold dependencies"
 ] = (
@@ -81,25 +86,41 @@ _NPM_DEPENDENCY_TABLES: Annotated[
     "peerDependencies",
     "optionalDependencies",
 )
+
+
 _NPM_SINGLE_VERSION: Annotated[
     re.Pattern[str], "An npm range that names one version"
 ] = re.compile(r"^[\^~=]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+
+
 _DEPENDENCY_DEPTH: Annotated[int, "JSON depth of a dependency entry"] = 2
+
+
 _CARGO_DEPENDENCY_TABLE: Annotated[
     re.Pattern[str], "A Cargo table that holds dependencies"
 ] = re.compile(r"(^|\.)(dev-|build-)?dependencies$")
+
+
 _INLINE_VERSION: Annotated[
     re.Pattern[str], "The version of an inline Cargo dependency table"
 ] = re.compile(r"""\bversion\s*=\s*(?P<q>["'])(?P<value>[^"']*)(?P=q)""")
+
+
 _INLINE_PATH: Annotated[re.Pattern[str], "The path key of an inline table"] = (
     re.compile(r"\bpath\s*=")
 )
+
+
 _TABLE_VERSION: Annotated[
     re.Pattern[str], "The version line of a Cargo dependency table"
 ] = re.compile(r"""(?m)^\s*version\s*=\s*(["'])(?P<value>[^"']*)\1""")
+
+
 _TABLE_PATH: Annotated[re.Pattern[str], "The path line of a Cargo dependency table"] = (
     re.compile(r"(?m)^\s*path\s*=")
 )
+
+
 _LOCK_ENTRY: Annotated[re.Pattern[str], "One package entry of a Cargo.lock"] = (
     re.compile(
         r'\[\[package\]\]\s*\nname = "(?P<name>[^"]+)"\s*\nversion = "(?P<value>[^"]+)"'
@@ -124,9 +145,6 @@ class Span:
     start: int
     end: int
     insert: bool = False
-
-
-Locator = Callable[[str], list[Span]]
 
 
 def for_file(path: Path) -> tuple[str, Standard, Locator] | None:
@@ -334,6 +352,9 @@ def _docker(text: str) -> list[Span]:
         for match in _DOCKER_LABEL.finditer(text)
         if not match["value"].startswith("$")
     ]
+
+
+Locator = Callable[[str], list[Span]]
 
 
 # Defined last: the table refers to the locators above.

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Annotated
 
 __all__ = [
     "json_span",
@@ -44,22 +45,14 @@ __all__ = [
     "yaml_span",
 ]
 
-_TOML_HEADER = re.compile(r"^\s*\[\[?\s*(?P<name>[^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+_TOML_HEADER: Annotated[re.Pattern[str], "A TOML table header line"] = re.compile(
+    r"^\s*\[\[?\s*(?P<name>[^\]]+?)\s*\]\]?\s*(?:#.*)?$"
+)
 
 
-def _toml_key_pattern(key: str) -> re.Pattern[str]:
-    """Build the pattern matching ``key = "value"`` with bare or quoted key parts."""
-    parts = [rf"""["']?{re.escape(part)}["']?""" for part in key.split(".")]
-    return re.compile(
-        r"^(?P<lead>\s*"
-        + r"\s*\.\s*".join(parts)
-        + r"""\s*=\s*)(?P<q>["'])(?P<value>.*?)(?P=q)"""
-    )
-
-
-def _normal_table(name: str) -> str:
-    """Normalise a TOML table name by dropping quotes and spaces around dots."""
-    return ".".join(part.strip().strip("\"'") for part in name.split("."))
+_YAML_LINE: Annotated[re.Pattern[str], "A YAML mapping line: indent, key and value"] = (
+    re.compile(r"^(?P<indent>\s*)(?P<key>[^\s#:][^:#]*?)\s*:(?:\s+(?P<rest>.*))?$")
+)
 
 
 def toml_table_spans(text: str) -> list[tuple[str, int, int]]:
@@ -67,7 +60,7 @@ def toml_table_spans(text: str) -> list[tuple[str, int, int]]:
     List the tables of a TOML document with the span of each body.
 
     :param text: TOML source.
-    :return: Table name, body start and body end; the root table is named ``""``.
+    :returns: Table name, body start and body end; the root table is named ``""``.
     """
     tables: list[tuple[str, int, int]] = []
     name = ""
@@ -94,7 +87,7 @@ def toml_span(text: str, path: list[str]) -> tuple[int, int] | None:
 
     :param text: TOML source.
     :param path: Keys from the root to the value.
-    :return: Start and end of the value between its quotes, or ``None``.
+    :returns: Start and end of the value between its quotes, or ``None``.
     """
     tables = toml_table_spans(text)
     for split in range(len(path) - 1, -1, -1):
@@ -112,72 +105,13 @@ def toml_span(text: str, path: list[str]) -> tuple[int, int] | None:
     return None
 
 
-class _JsonScanner:
-    """A minimal JSON walker that records where string values sit."""
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.pos = 0
-        self.spans: dict[tuple[str, ...], tuple[int, int]] = {}
-
-    def _space(self) -> None:
-        while self.pos < len(self.text) and self.text[self.pos] in " \t\r\n":
-            self.pos += 1
-
-    def _string(self) -> tuple[int, int]:
-        self.pos += 1
-        start = self.pos
-        while self.text[self.pos] != '"':
-            self.pos += 2 if self.text[self.pos] == "\\" else 1
-        end = self.pos
-        self.pos += 1
-        return start, end
-
-    def value(self, path: tuple[str, ...]) -> None:
-        """Walk one value, recording string spans under their path."""
-        self._space()
-        char = self.text[self.pos]
-        if char == '"':
-            self.spans[path] = self._string()
-        elif char == "{":
-            self.pos += 1
-            self._space()
-            while self.text[self.pos] != "}":
-                self._space()
-                start, end = self._string()
-                key = self.text[start:end]
-                self._space()
-                self.pos += 1
-                self.value((*path, key))
-                self._space()
-                if self.text[self.pos] == ",":
-                    self.pos += 1
-                    self._space()
-            self.pos += 1
-        elif char == "[":
-            self.pos += 1
-            index = 0
-            self._space()
-            while self.text[self.pos] != "]":
-                self.value((*path, str(index)))
-                index += 1
-                self._space()
-                if self.text[self.pos] == ",":
-                    self.pos += 1
-                    self._space()
-            self.pos += 1
-        else:
-            while self.pos < len(self.text) and self.text[self.pos] not in ",}] \t\r\n":
-                self.pos += 1
-
-
 def json_span(text: str, path: list[str]) -> tuple[int, int] | None:
     """
     Find a string value in a JSON document by key path.
 
     :param text: JSON source.
     :param path: Keys, and list indexes as digits, from the root to the value.
-    :return: Start and end of the value between its quotes, or ``None`` when the
+    :returns: Start and end of the value between its quotes, or ``None`` when the
         path is absent, not a string, or the document is malformed.
     """
     return json_spans(text).get(tuple(path))
@@ -188,7 +122,7 @@ def json_spans(text: str) -> dict[tuple[str, ...], tuple[int, int]]:
     Find every string value in a JSON document.
 
     :param text: JSON source.
-    :return: Key path to the span of each string value between its quotes;
+    :returns: Key path to the span of each string value between its quotes;
         empty when the document is malformed.
     """
     scanner = _JsonScanner(text)
@@ -199,33 +133,13 @@ def json_spans(text: str) -> dict[tuple[str, ...], tuple[int, int]]:
     return scanner.spans
 
 
-_YAML_LINE = re.compile(
-    r"^(?P<indent>\s*)(?P<key>[^\s#:][^:#]*?)\s*:(?:\s+(?P<rest>.*))?$"
-)
-
-
-def _yaml_scalar(rest: str, base: int) -> tuple[int, int] | None:
-    """Return the span of a scalar within the text after ``key:``."""
-    if not rest:
-        return None
-    if rest[0] in "\"'":
-        close = rest.find(rest[0], 1)
-        if close < 0:
-            return None
-        return base + 1, base + close
-    if rest[0] in "|>&*{[":
-        return None
-    value = re.split(r"\s+#", rest, maxsplit=1)[0].rstrip()
-    return (base, base + len(value)) if value else None
-
-
 def yaml_span(text: str, path: list[str]) -> tuple[int, int] | None:
     """
     Find a scalar value in a block-style YAML document by key path.
 
     :param text: YAML source.
     :param path: Mapping keys from the root to the value.
-    :return: Start and end of the scalar, inside its quotes when quoted, or
+    :returns: Start and end of the scalar, inside its quotes when quoted, or
         ``None``.
     """
     depth = 0
@@ -269,7 +183,7 @@ def read_exact(path: Path) -> str:
     Read a text file without translating its line endings.
 
     :param path: File to read.
-    :return: The content, byte for byte once encoded as UTF-8.
+    :returns: The content, byte for byte once encoded as UTF-8.
     """
     with path.open(encoding="utf-8", newline="") as handle:
         return handle.read()
@@ -285,3 +199,92 @@ def write_exact(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as handle:
         handle.write(text)
+
+
+def _toml_key_pattern(key: str) -> re.Pattern[str]:
+    # Build the pattern matching ``key = "value"`` with bare or quoted key parts.
+    parts = [rf"""["']?{re.escape(part)}["']?""" for part in key.split(".")]
+    return re.compile(
+        r"^(?P<lead>\s*"
+        + r"\s*\.\s*".join(parts)
+        + r"""\s*=\s*)(?P<q>["'])(?P<value>.*?)(?P=q)"""
+    )
+
+
+def _normal_table(name: str) -> str:
+    # Normalise a TOML table name by dropping quotes and spaces around dots.
+    return ".".join(part.strip().strip("\"'") for part in name.split("."))
+
+
+class _JsonScanner:
+    # A minimal JSON walker that records where string values sit.
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+        self.spans: dict[tuple[str, ...], tuple[int, int]] = {}
+
+    def value(self, path: tuple[str, ...]) -> None:
+        """Walk one value, recording string spans under their path."""
+        self._space()
+        char = self.text[self.pos]
+        if char == '"':
+            self.spans[path] = self._string()
+        elif char == "{":
+            self.pos += 1
+            self._space()
+            while self.text[self.pos] != "}":
+                self._space()
+                start, end = self._string()
+                key = self.text[start:end]
+                self._space()
+                self.pos += 1
+                self.value((*path, key))
+                self._space()
+                if self.text[self.pos] == ",":
+                    self.pos += 1
+                    self._space()
+            self.pos += 1
+        elif char == "[":
+            self.pos += 1
+            index = 0
+            self._space()
+            while self.text[self.pos] != "]":
+                self.value((*path, str(index)))
+                index += 1
+                self._space()
+                if self.text[self.pos] == ",":
+                    self.pos += 1
+                    self._space()
+            self.pos += 1
+        else:
+            while self.pos < len(self.text) and self.text[self.pos] not in ",}] \t\r\n":
+                self.pos += 1
+
+    def _space(self) -> None:
+        while self.pos < len(self.text) and self.text[self.pos] in " \t\r\n":
+            self.pos += 1
+
+    def _string(self) -> tuple[int, int]:
+        self.pos += 1
+        start = self.pos
+        while self.text[self.pos] != '"':
+            self.pos += 2 if self.text[self.pos] == "\\" else 1
+        end = self.pos
+        self.pos += 1
+        return start, end
+
+
+def _yaml_scalar(rest: str, base: int) -> tuple[int, int] | None:
+    # Return the span of a scalar within the text after ``key:``.
+    if not rest:
+        return None
+    if rest[0] in "\"'":
+        close = rest.find(rest[0], 1)
+        if close < 0:
+            return None
+        return base + 1, base + close
+    if rest[0] in "|>&*{[":
+        return None
+    value = re.split(r"\s+#", rest, maxsplit=1)[0].rstrip()
+    return (base, base + len(value)) if value else None

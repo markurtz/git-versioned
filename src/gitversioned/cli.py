@@ -91,79 +91,58 @@ app = typer.Typer(
     rich_markup_mode=None,
 )
 
+
 RootOpt = Annotated[
     Path | None,
     typer.Option("--root", "-C", help="Run as if started in DIR.", metavar="DIR"),
 ]
+
+
 PackageOpt = Annotated[
     str | None,
     typer.Option(
         "--package", "-p", help="Act on one package from [packages].", metavar="NAME"
     ),
 ]
+
+
 JsonOpt = Annotated[
     bool, typer.Option("--json", help="Machine-readable output on stdout.")
 ]
+
+
 VerboseOpt = Annotated[
     int,
     typer.Option(
         "--verbose", "-v", count=True, help="More detail on stderr (-vv for debug)."
     ),
 ]
+
+
 QuietOpt = Annotated[bool, typer.Option("--quiet", "-q", help="Errors only.")]
 
-_LEVELS: tuple[str, ...] = get_args(Level)
-_PRE = ("rc", "beta", "alpha")
-_TYPES = ("dev", "nightly", "release")
-_STANDARDS: tuple[str, ...] = get_args(Standard)
-_MAX_LISTED = 5
+
+_LEVELS: Annotated[tuple[str, ...], "Values --bump takes"] = get_args(Level)
 
 
-def _print_version(value: bool) -> None:
-    """Print the version of gitversioned itself and stop."""
-    if value:
-        typer.echo(f"gitversioned v{__version__}")
-        raise typer.Exit
+_PRE: Annotated[tuple[str, ...], "Values --pre takes"] = ("rc", "beta", "alpha")
 
 
-@app.callback()
-def _root(
-    version: Annotated[
-        bool,
-        typer.Option(
-            "--version",
-            help="Print the version of gitversioned itself.",
-            callback=_print_version,
-            is_eager=True,
-        ),
-    ] = False,
-) -> None:
-    """Versions from git tags, stamped into every manifest, checked and released."""
+_TYPES: Annotated[tuple[str, ...], "Values --type takes"] = (
+    "dev",
+    "nightly",
+    "release",
+)
 
 
-def _choice(value: str | None, allowed: tuple[str, ...], flag: str) -> str | None:
-    """Validate an option that takes one of a few words."""
-    if value is not None and value not in allowed:
-        raise ConfigError(f"{flag} must be one of: {', '.join(allowed)}.")
-    return value
+_STANDARDS: Annotated[tuple[str, ...], "Values --standard takes"] = get_args(Standard)
 
 
-def _emit(data: dict[str, Any]) -> None:
-    """Print a JSON document."""
-    typer.echo(json.dumps(data, indent=2))
-
-
-def _fail(error: GitVersionedError, as_json: bool) -> None:
-    """Report an error and exit with its code."""
-    if as_json:
-        _emit({"ok": False, "error": str(error), "exit_code": error.exit_code})
-    else:
-        typer.echo(f"fail  {error}", err=True)
-    raise typer.Exit(error.exit_code)
+_MAX_LISTED: Annotated[int, "Dirty paths shown before the rest are counted"] = 5
 
 
 def _command(function: Callable[..., None]) -> Callable[..., None]:
-    """Give a command logging setup and uniform error handling."""
+    # Give a command logging setup and uniform error handling.
 
     @functools.wraps(function)
     def wrapper(*args: Any, **kwargs: Any) -> None:
@@ -183,83 +162,6 @@ def _command(function: Callable[..., None]) -> Callable[..., None]:
             )
 
     return wrapper
-
-
-def _default_standard(config: Config) -> Standard:
-    """Pick PEP 440 for a Python project and SemVer otherwise."""
-    pyproject = config.root / "pyproject.toml"
-    if pyproject.is_file() and "[project]" in pyproject.read_text(encoding="utf-8"):
-        return "pep440"
-    if (config.root / "setup.py").is_file() or (config.root / "setup.cfg").is_file():
-        return "pep440"
-    return "semver"
-
-
-def _next(
-    config: Config, resolved: Resolved, bump: str | None, pre: str | None
-) -> Version:
-    """Compute the next release version for the ``version --next`` path."""
-    override = bump or environment.bump_override()
-    explicit = override if override and override not in _LEVELS else None
-    return next_version(
-        resolved.base,
-        resolved.known,
-        resolved.plan,
-        fallback=Version.parse(config.fallback),
-        explicit=explicit,
-        bump=override if explicit is None else None,
-        pre=pre,
-    )
-
-
-def _explain(
-    config: Config, resolved: Resolved, upcoming: Version | None, standard: Standard
-) -> list[str]:
-    """Build the lines of an ``--explain`` report."""
-    lines: list[str] = []
-    if upcoming is not None:
-        lines.append(f"next      {upcoming.render(standard)}")
-    else:
-        shown = resolved.version.render(standard)
-        lines.append(f"version   {shown}")
-        lines.append(f"type      {resolved.type}")
-    if resolved.base is not None:
-        where = f"tag {resolved.tag}" if resolved.tag else resolved.source
-        sha = f", {resolved.short_sha}" if resolved.short_sha else ""
-        lines.append(
-            f"current   {resolved.base.render(standard)}  "
-            f"({where}{sha}, "
-            f"{_count(resolved.distance, 'commit')} since)"
-        )
-    elif resolved.source in ("pin", "sdist"):
-        lines.append(f"current   none (version given by the {resolved.source})")
-    else:
-        lines.append(f"current   none ({resolved.source}; fallback {config.fallback})")
-    if resolved.plan.reasons:
-        counted = _count(len(resolved.plan.reasons), "commit")
-        since = f" since {resolved.tag}" if resolved.tag else ""
-        if resolved.plan.level:
-            level = level_text(
-                resolved.plan.level, resolved.base, shift=resolved.plan.shift
-            )
-            summary = f"{level}, the highest level of {counted}{since}"
-        else:
-            summary = f"no release: none of {counted}{since} needs one"
-        lines.append(f"why       {summary}")
-        for level, commit in resolved.plan.reasons[:20]:
-            lines.append(f"  {(level or 'none'):<7} {commit.subject}")
-    if resolved.dirty:
-        shown = ", ".join(resolved.dirty[:_MAX_LISTED])
-        extra = len(resolved.dirty) - _MAX_LISTED
-        more = f" and {extra} more" if extra > 0 else ""
-        lines.append(f"dirty     {shown}{more}")
-    for note in resolved.notes:
-        lines.append(f"note      {note}")
-    total = len(Config.key_names())
-    used = len(config.keys_set)
-    counts = f"{_count(used, 'key')} set, {_count(total - used, 'default')}"
-    lines.append(f"config    {config.home}  ({counts})")
-    return lines
 
 
 @app.command("version")
@@ -350,88 +252,6 @@ def version_command(
         typer.echo(resolved.version.render(spelling))
     if write:
         _print_changes(changes, dry_run)
-
-
-def _version_json(
-    resolved: Resolved, spelling: Standard, changes: list[Stamped]
-) -> dict[str, Any]:
-    """Build the JSON document for the version command."""
-    shown = resolved.version
-    return {
-        "version": shown.render(spelling),
-        "pep440": shown.pep440(),
-        "semver": shown.semver(),
-        "type": resolved.type,
-        "prerelease": not shown.is_final,
-        "source": resolved.source,
-        "tag": resolved.tag,
-        "distance": resolved.distance,
-        "sha": resolved.short_sha,
-        "dirty": bool(resolved.dirty),
-        "warnings": resolved.warnings,
-        "written": [
-            {
-                "path": change.path,
-                "old": change.old,
-                "new": change.new,
-                "changed": bool(change.diff),
-            }
-            for change in changes
-        ],
-    }
-
-
-def _print_changes(changes: list[Stamped], dry_run: bool) -> None:
-    """Print what stamping did, or the diffs for a dry run."""
-    if dry_run:
-        for change in changes:
-            if change.diff:
-                typer.echo(change.diff, nl=False)
-        return
-    width = max((len(change.path) for change in changes), default=0)
-    for change in changes:
-        state = change.new if change.diff else f"{change.new} (unchanged)"
-        typer.echo(f"  {change.path:<{width}}  {state}")
-    if not changes:
-        typer.echo("  no targets found", err=True)
-
-
-def _report(findings: list[Finding], as_json: bool, warn_only: bool) -> None:
-    """Print findings and exit with the right code."""
-    code = worst_exit_code(findings)
-    # Problems go to stderr; --warn reports them without failing, labelled so.
-    to_err = [item.status == "fail" for item in findings]
-    if warn_only:
-        findings = [
-            dataclasses.replace(item, status="warn") if item.status == "fail" else item
-            for item in findings
-        ]
-    if as_json:
-        _emit(
-            {
-                "ok": code == 0,
-                "findings": [
-                    {"status": item.status, "area": item.area, "message": item.message}
-                    for item in findings
-                ],
-            }
-        )
-    else:
-        simple = (
-            len(findings) == 1
-            and findings[0].status == "ok"
-            and findings[0].area == "title"
-        )
-        if simple:
-            typer.echo("ok")
-        else:
-            width = max(len(item.area) for item in findings)
-            for item, err in zip(findings, to_err, strict=True):
-                typer.echo(
-                    f"{item.status:<5} {item.area:<{width}}  {item.message}", err=err
-                )
-    if code and not warn_only:
-        raise typer.Exit(code)
 
 
 @app.command("check")
@@ -626,113 +446,6 @@ def release_command(
         say("Nothing changed. Run with --write, --pr or --tag.")
 
 
-def _report_pull_request(
-    plan: ReleasePlan,
-    request: PullRequest,
-    opened: bool,
-    json_output: bool,
-    say: Callable[[str], None],
-) -> None:
-    """Print what ``release --pr`` did."""
-    if json_output:
-        _emit(
-            {
-                "stage": "pr",
-                "version": plan.version.pep440(),
-                "tag": plan.tag,
-                "branch": plan.branch,
-                "base": plan.base,
-                "title": plan.title,
-                "files": plan.files,
-                "pr": {
-                    "number": request.number,
-                    "url": request.url,
-                    "opened": opened,
-                },
-            }
-        )
-    say(f"release   {plan.version.pep440()}")
-    say(f"branch    {plan.branch}  (rebuilt from {plan.base})")
-    say(f"commit    {plan.title}")
-    done = "opened" if opened else "updated"
-    say(f"pr        #{request.number} {done}  {request.url}")
-
-
-def _ship(
-    config: Config,
-    version: str | None,
-    package: str | None,
-    *,
-    tag: bool,
-    publish: bool,
-    dry_run: bool,
-    json_output: bool,
-    say: Callable[[str], None],
-) -> None:
-    """Run ``release --tag`` and ``--publish``: tag, upload, forge release."""
-    data: dict[str, Any] = {"stage": "tag" if tag else "publish"}
-    pushed = False
-    if tag:
-        name, sha, pushed = tag_release(config, version=version, package=package)
-        data |= {"tag": name, "sha": sha, "pushed": pushed}
-        where = "pushed" if pushed else "created locally"
-        say(f"tag       {name} at {sha[:7]}, {where}")
-    files: list[Path] = []
-    if publish:
-        name, done = publish_release(config, package=package, dry_run=dry_run)
-        files = [] if dry_run else done.files
-        data |= {
-            "tag": name,
-            "published": {"commands": done.commands, "dry_run": dry_run},
-        }
-        for command in done.commands:
-            say(f"publish   {command}")
-        if dry_run:
-            say("Dry run: nothing was uploaded.")
-    url = None
-    if pushed and not dry_run:
-        url = forge_release(config, package=package, files=files)
-    data["release"] = url
-    if url:
-        say(f"release   {url}")
-    if json_output:
-        _emit(data)
-
-
-def _commit_change(config: Config, title: str) -> str:
-    """Commit the staged changes with a checked title."""
-    repo = config.repo
-    if repo is None:
-        raise EnvironmentProblemError("--commit needs a git repository.")
-    repo.git("commit", "-q", "-m", title)
-    return repo.head() or ""
-
-
-def _ask(
-    config: Config,
-    type_: str | None,
-    scope: str | None,
-    message: str | None,
-    breaking: bool,
-) -> tuple[str, str | None, str, bool]:
-    """Prompt for the parts of a change that were not given as options."""
-    if not sys.stdin.isatty():
-        raise ConfigError(
-            "give --type and a MESSAGE, or run in a terminal to be asked."
-        )
-    if type_ is None:
-        type_ = typer.prompt(f"type ({', '.join(config.types)})", default="feat")
-    if scope is None:
-        scopes = config.allowed_scopes()
-        hint = f" ({', '.join(scopes)})" if scopes else ""
-        scope = typer.prompt(f"scope{hint}", default="", show_default=False) or None
-    if message is None:
-        message = typer.prompt("message")
-    if not breaking:
-        breaking = typer.confirm("breaking change?", default=False)
-    return str(type_), scope, str(message), breaking
-
-
 @app.command("new")
 @_command
 def new_command(
@@ -842,6 +555,315 @@ def main() -> None:
     app()
 
 
+def _print_version(value: bool) -> None:
+    # Print the version of gitversioned itself and stop.
+    if value:
+        typer.echo(f"gitversioned v{__version__}")
+        raise typer.Exit
+
+
+@app.callback()
+def _root(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            help="Print the version of gitversioned itself.",
+            callback=_print_version,
+            is_eager=True,
+        ),
+    ] = False,
+) -> None:
+    """Versions from git tags, stamped into every manifest, checked and released."""
+
+
+def _choice(value: str | None, allowed: tuple[str, ...], flag: str) -> str | None:
+    # Validate an option that takes one of a few words.
+    if value is not None and value not in allowed:
+        raise ConfigError(f"{flag} must be one of: {', '.join(allowed)}.")
+    return value
+
+
+def _emit(data: dict[str, Any]) -> None:
+    # Print a JSON document.
+    typer.echo(json.dumps(data, indent=2))
+
+
+def _fail(error: GitVersionedError, as_json: bool) -> None:
+    # Report an error and exit with its code.
+    if as_json:
+        _emit({"ok": False, "error": str(error), "exit_code": error.exit_code})
+    else:
+        typer.echo(f"fail  {error}", err=True)
+    raise typer.Exit(error.exit_code)
+
+
+def _default_standard(config: Config) -> Standard:
+    # Pick PEP 440 for a Python project and SemVer otherwise.
+    pyproject = config.root / "pyproject.toml"
+    if pyproject.is_file() and "[project]" in pyproject.read_text(encoding="utf-8"):
+        return "pep440"
+    if (config.root / "setup.py").is_file() or (config.root / "setup.cfg").is_file():
+        return "pep440"
+    return "semver"
+
+
+def _next(
+    config: Config, resolved: Resolved, bump: str | None, pre: str | None
+) -> Version:
+    # Compute the next release version for the ``version --next`` path.
+    override = bump or environment.bump_override()
+    explicit = override if override and override not in _LEVELS else None
+    return next_version(
+        resolved.base,
+        resolved.known,
+        resolved.plan,
+        fallback=Version.parse(config.fallback),
+        explicit=explicit,
+        bump=override if explicit is None else None,
+        pre=pre,
+    )
+
+
+def _explain(
+    config: Config, resolved: Resolved, upcoming: Version | None, standard: Standard
+) -> list[str]:
+    # Build the lines of an ``--explain`` report.
+    lines: list[str] = []
+    if upcoming is not None:
+        lines.append(f"next      {upcoming.render(standard)}")
+    else:
+        shown = resolved.version.render(standard)
+        lines.append(f"version   {shown}")
+        lines.append(f"type      {resolved.type}")
+    if resolved.base is not None:
+        where = f"tag {resolved.tag}" if resolved.tag else resolved.source
+        sha = f", {resolved.short_sha}" if resolved.short_sha else ""
+        lines.append(
+            f"current   {resolved.base.render(standard)}  "
+            f"({where}{sha}, "
+            f"{_count(resolved.distance, 'commit')} since)"
+        )
+    elif resolved.source in ("pin", "sdist"):
+        lines.append(f"current   none (version given by the {resolved.source})")
+    else:
+        lines.append(f"current   none ({resolved.source}; fallback {config.fallback})")
+    if resolved.plan.reasons:
+        counted = _count(len(resolved.plan.reasons), "commit")
+        since = f" since {resolved.tag}" if resolved.tag else ""
+        if resolved.plan.level:
+            level = level_text(
+                resolved.plan.level, resolved.base, shift=resolved.plan.shift
+            )
+            summary = f"{level}, the highest level of {counted}{since}"
+        else:
+            summary = f"no release: none of {counted}{since} needs one"
+        lines.append(f"why       {summary}")
+        for level, commit in resolved.plan.reasons[:20]:
+            lines.append(f"  {(level or 'none'):<7} {commit.subject}")
+    if resolved.dirty:
+        shown = ", ".join(resolved.dirty[:_MAX_LISTED])
+        extra = len(resolved.dirty) - _MAX_LISTED
+        more = f" and {extra} more" if extra > 0 else ""
+        lines.append(f"dirty     {shown}{more}")
+    for note in resolved.notes:
+        lines.append(f"note      {note}")
+    total = len(Config.key_names())
+    used = len(config.keys_set)
+    counts = f"{_count(used, 'key')} set, {_count(total - used, 'default')}"
+    lines.append(f"config    {config.home}  ({counts})")
+    return lines
+
+
+def _version_json(
+    resolved: Resolved, spelling: Standard, changes: list[Stamped]
+) -> dict[str, Any]:
+    # Build the JSON document for the version command.
+    shown = resolved.version
+    return {
+        "version": shown.render(spelling),
+        "pep440": shown.pep440(),
+        "semver": shown.semver(),
+        "type": resolved.type,
+        "prerelease": not shown.is_final,
+        "source": resolved.source,
+        "tag": resolved.tag,
+        "distance": resolved.distance,
+        "sha": resolved.short_sha,
+        "dirty": bool(resolved.dirty),
+        "warnings": resolved.warnings,
+        "written": [
+            {
+                "path": change.path,
+                "old": change.old,
+                "new": change.new,
+                "changed": bool(change.diff),
+            }
+            for change in changes
+        ],
+    }
+
+
+def _print_changes(changes: list[Stamped], dry_run: bool) -> None:
+    # Print what stamping did, or the diffs for a dry run.
+    if dry_run:
+        for change in changes:
+            if change.diff:
+                typer.echo(change.diff, nl=False)
+        return
+    width = max((len(change.path) for change in changes), default=0)
+    for change in changes:
+        state = change.new if change.diff else f"{change.new} (unchanged)"
+        typer.echo(f"  {change.path:<{width}}  {state}")
+    if not changes:
+        typer.echo("  no targets found", err=True)
+
+
+def _report(findings: list[Finding], as_json: bool, warn_only: bool) -> None:
+    # Print findings and exit with the right code.
+    code = worst_exit_code(findings)
+    # Problems go to stderr; --warn reports them without failing, labelled so.
+    to_err = [item.status == "fail" for item in findings]
+    if warn_only:
+        findings = [
+            dataclasses.replace(item, status="warn") if item.status == "fail" else item
+            for item in findings
+        ]
+    if as_json:
+        _emit(
+            {
+                "ok": code == 0,
+                "findings": [
+                    {"status": item.status, "area": item.area, "message": item.message}
+                    for item in findings
+                ],
+            }
+        )
+    else:
+        simple = (
+            len(findings) == 1
+            and findings[0].status == "ok"
+            and findings[0].area == "title"
+        )
+        if simple:
+            typer.echo("ok")
+        else:
+            width = max(len(item.area) for item in findings)
+            for item, err in zip(findings, to_err, strict=True):
+                typer.echo(
+                    f"{item.status:<5} {item.area:<{width}}  {item.message}", err=err
+                )
+    if code and not warn_only:
+        raise typer.Exit(code)
+
+
+def _report_pull_request(
+    plan: ReleasePlan,
+    request: PullRequest,
+    opened: bool,
+    json_output: bool,
+    say: Callable[[str], None],
+) -> None:
+    # Print what ``release --pr`` did.
+    if json_output:
+        _emit(
+            {
+                "stage": "pr",
+                "version": plan.version.pep440(),
+                "tag": plan.tag,
+                "branch": plan.branch,
+                "base": plan.base,
+                "title": plan.title,
+                "files": plan.files,
+                "pr": {
+                    "number": request.number,
+                    "url": request.url,
+                    "opened": opened,
+                },
+            }
+        )
+    say(f"release   {plan.version.pep440()}")
+    say(f"branch    {plan.branch}  (rebuilt from {plan.base})")
+    say(f"commit    {plan.title}")
+    done = "opened" if opened else "updated"
+    say(f"pr        #{request.number} {done}  {request.url}")
+
+
+def _ship(
+    config: Config,
+    version: str | None,
+    package: str | None,
+    *,
+    tag: bool,
+    publish: bool,
+    dry_run: bool,
+    json_output: bool,
+    say: Callable[[str], None],
+) -> None:
+    # Run ``release --tag`` and ``--publish``: tag, upload, forge release.
+    data: dict[str, Any] = {"stage": "tag" if tag else "publish"}
+    pushed = False
+    if tag:
+        name, sha, pushed = tag_release(config, version=version, package=package)
+        data |= {"tag": name, "sha": sha, "pushed": pushed}
+        where = "pushed" if pushed else "created locally"
+        say(f"tag       {name} at {sha[:7]}, {where}")
+    files: list[Path] = []
+    if publish:
+        name, done = publish_release(config, package=package, dry_run=dry_run)
+        files = [] if dry_run else done.files
+        data |= {
+            "tag": name,
+            "published": {"commands": done.commands, "dry_run": dry_run},
+        }
+        for command in done.commands:
+            say(f"publish   {command}")
+        if dry_run:
+            say("Dry run: nothing was uploaded.")
+    url = None
+    if pushed and not dry_run:
+        url = forge_release(config, package=package, files=files)
+    data["release"] = url
+    if url:
+        say(f"release   {url}")
+    if json_output:
+        _emit(data)
+
+
+def _commit_change(config: Config, title: str) -> str:
+    # Commit the staged changes with a checked title.
+    repo = config.repo
+    if repo is None:
+        raise EnvironmentProblemError("--commit needs a git repository.")
+    repo.git("commit", "-q", "-m", title)
+    return repo.head() or ""
+
+
+def _ask(
+    config: Config,
+    type_: str | None,
+    scope: str | None,
+    message: str | None,
+    breaking: bool,
+) -> tuple[str, str | None, str, bool]:
+    # Prompt for the parts of a change that were not given as options.
+    if not sys.stdin.isatty():
+        raise ConfigError(
+            "give --type and a MESSAGE, or run in a terminal to be asked."
+        )
+    if type_ is None:
+        type_ = typer.prompt(f"type ({', '.join(config.types)})", default="feat")
+    if scope is None:
+        scopes = config.allowed_scopes()
+        hint = f" ({', '.join(scopes)})" if scopes else ""
+        scope = typer.prompt(f"scope{hint}", default="", show_default=False) or None
+    if message is None:
+        message = typer.prompt("message")
+    if not breaking:
+        breaking = typer.confirm("breaking change?", default=False)
+    return str(type_), scope, str(message), breaking
+
+
 def _count(number: int, noun: str) -> str:
-    """Spell a count with its noun, such as ``1 commit`` or ``3 commits``."""
+    # Spell a count with its noun, such as ``1 commit`` or ``3 commits``.
     return f"{number} {noun}{'' if number == 1 else 's'}"

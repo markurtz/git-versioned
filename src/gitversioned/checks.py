@@ -44,6 +44,7 @@ from gitversioned.targets import all_targets
 
 __all__ = [
     "Finding",
+    "Status",
     "check_commits",
     "check_repo",
     "check_tag",
@@ -73,7 +74,7 @@ class Finding:
 
 def worst_exit_code(findings: list[Finding]) -> int:
     """
-    :return: The highest exit code among failed findings, or 0.
+    :returns: The highest exit code among failed findings, or 0.
     """
     return max(
         (item.exit_code for item in findings if item.status == "fail"), default=0
@@ -87,7 +88,7 @@ def check_title(config: Config, title: str, area: str = "title") -> list[Finding
     :param config: The loaded configuration.
     :param title: The title to validate.
     :param area: Label for the report line.
-    :return: A single ``ok`` finding, or one finding per problem.
+    :returns: A single ``ok`` finding, or one finding per problem.
     """
     parsed = parse_subject(title)
     if parsed is None:
@@ -132,7 +133,7 @@ def check_commits(config: Config, revision_range: str) -> list[Finding]:
 
     :param config: The loaded configuration.
     :param revision_range: A range such as ``origin/main..HEAD``.
-    :return: One finding per invalid commit, or a single ``ok`` finding.
+    :returns: One finding per invalid commit, or a single ``ok`` finding.
     """
     repo = config.repo
     if repo is None:
@@ -152,24 +153,6 @@ def check_commits(config: Config, revision_range: str) -> list[Finding]:
             "ok", "commits", f"{len(commits)} commit{'' if len(commits) == 1 else 's'}"
         )
     ]
-
-
-def _line_conflict(everything: dict[str, Version], version: Version) -> Finding | None:
-    """Fail a tag older than a release already on its ``X.Y`` line."""
-    line = [
-        tag
-        for tag, found in everything.items()
-        if (found.major, found.minor) == (version.major, version.minor)
-        and found.sort_key() > version.sort_key()
-    ]
-    if not line:
-        return None
-    return Finding(
-        "fail",
-        "tag",
-        f"{version.pep440()} is older than {line[0]} on the same "
-        f"{version.major}.{version.minor} line.",
-    )
 
 
 def check_tag(
@@ -194,7 +177,7 @@ def check_tag(
     :param name: Tag name to validate.
     :param template: Tag template to use instead of the configured one.
     :param changelog: Changelog path relative to the root, or ``None`` for none.
-    :return: The tag finding, then the changelog finding when there is one.
+    :returns: The tag finding, then the changelog finding when there is one.
     """
     pattern = template or config.tag
     version = match_tag(pattern, name)
@@ -246,8 +229,43 @@ def check_tag(
     return findings
 
 
+def check_repo(config: Config) -> list[Finding]:
+    """
+    Check that the repository can give a trustworthy version.
+
+    :param config: The loaded configuration.
+    :returns: One finding per area: config, git, targets, change files, archive
+        file, forge.
+    """
+    repo = config.repo
+    findings = [Finding("ok", "config", config.home), _check_git(config, repo)]
+    findings += _check_targets(config)
+    findings += _check_changes(config)
+    if repo is not None and repo.head() is not None:
+        findings += [_check_archive(config, repo), _check_forge(config)]
+    return findings
+
+
+def _line_conflict(everything: dict[str, Version], version: Version) -> Finding | None:
+    # Fail a tag older than a release already on its ``X.Y`` line.
+    line = [
+        tag
+        for tag, found in everything.items()
+        if (found.major, found.minor) == (version.major, version.minor)
+        and found.sort_key() > version.sort_key()
+    ]
+    if not line:
+        return None
+    return Finding(
+        "fail",
+        "tag",
+        f"{version.pep440()} is older than {line[0]} on the same "
+        f"{version.major}.{version.minor} line.",
+    )
+
+
 def _changelog_finding(config: Config, changelog: str, version: Version) -> Finding:
-    """Report whether the changelog holds a release's section."""
+    # Report whether the changelog holds a release's section.
     if read_section(config.root / changelog, version) is not None:
         return Finding("ok", "changelog", f"{changelog} has the section")
     return Finding(
@@ -259,7 +277,7 @@ def _changelog_finding(config: Config, changelog: str, version: Version) -> Find
 
 
 def _check_git(config: Config, repo: git.Repo | None) -> Finding:
-    """Report whether git history can give a trustworthy version."""
+    # Report whether git history can give a trustworthy version.
     severity: Status = "fail" if environment.is_ci() else "warn"
     if repo is None or repo.head() is None:
         has_other = (
@@ -313,7 +331,7 @@ def _check_git(config: Config, repo: git.Repo | None) -> Finding:
 
 
 def _check_targets(config: Config) -> list[Finding]:
-    """Report the files that will be stamped and the allowed scopes."""
+    # Report the files that will be stamped and the allowed scopes.
     try:
         targets = all_targets(config)
         scopes = config.allowed_scopes()
@@ -334,7 +352,7 @@ def _check_targets(config: Config) -> list[Finding]:
 
 
 def _check_archive(config: Config, repo: git.Repo) -> Finding:
-    """Report whether source tarballs will keep their version."""
+    # Report whether source tarballs will keep their version.
     attributes = repo.top / ".gitattributes"
     marked = attributes.is_file() and "export-subst" in attributes.read_text(
         encoding="utf-8", errors="replace"
@@ -352,7 +370,7 @@ def _check_archive(config: Config, repo: git.Repo) -> Finding:
 
 
 def _check_forge(config: Config) -> Finding:
-    """Report whether the forge (GitHub, GitLab or Gitea) is usable."""
+    # Report whether the forge (GitHub, GitLab or Gitea) is usable.
     forge = forges.current(config)
     if forge.available():
         return Finding("ok", forge.name, forge.ready)
@@ -365,7 +383,7 @@ def _check_forge(config: Config) -> Finding:
 
 
 def _check_changes(config: Config) -> list[Finding]:
-    """Report the change files waiting for a release, and any malformed one."""
+    # Report the change files waiting for a release, and any malformed one.
     try:
         waiting = read_changes(config) + [
             change
@@ -386,20 +404,3 @@ def _check_changes(config: Config) -> list[Finding]:
         ]
     plural = "" if len(waiting) == 1 else "s"
     return found or [Finding("ok", "changes", f"{len(waiting)} change file{plural}")]
-
-
-def check_repo(config: Config) -> list[Finding]:
-    """
-    Check that the repository can give a trustworthy version.
-
-    :param config: The loaded configuration.
-    :return: One finding per area: config, git, targets, change files, archive
-        file, forge.
-    """
-    repo = config.repo
-    findings = [Finding("ok", "config", config.home), _check_git(config, repo)]
-    findings += _check_targets(config)
-    findings += _check_changes(config)
-    if repo is not None and repo.head() is not None:
-        findings += [_check_archive(config, repo), _check_forge(config)]
-    return findings
