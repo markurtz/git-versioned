@@ -34,8 +34,8 @@ development version, and the tree stays clean because `version.py` is ignored:
 $ echo "a = 1" > src/text_stats/lines.py && git add -A && git commit -qm "feat(python): count blank lines (#7)" && git push -q
 $ echo "b = 1" > src/text_stats/words.py && git add -A && git commit -qm "fix(python): count hyphenated words once (#8)" && git push -q
 $ python -m build --no-isolation >/dev/null 2>&1 && ls dist && git status --short
-text_stats-0.1.1.dev20261125+d4175e5-py3-none-any.whl
-text_stats-0.1.1.dev20261125+d4175e5.tar.gz
+text_stats-0.1.1.dev20261125+12f259f-py3-none-any.whl
+text_stats-0.1.1.dev20261125+12f259f.tar.gz
 ```
 
 ### Prepare the release
@@ -109,7 +109,7 @@ checks as `release:verify`, then tags `main` and pushes the tag, which starts
 
 ```console
 $ .mise/tasks/release/manual 0.1.1
-tag       v0.1.1 at b18756a, pushed
+tag       v0.1.1 at 36660c2, pushed
 $ .mise/tasks/release/verify v0.1.1 --tagged
 ok    tag        0.1.1 at HEAD, newer than v0.1.0
 ok    changelog  CHANGELOG.md has the section
@@ -152,7 +152,7 @@ ok    tag        0.3.0, newer than v0.1.1
 fail  changelog  CHANGELOG.md has no [0.3.0] section. Run `gitversioned release 0.3.0 --write` and commit it first.
 [exit 1]
 $ git commit -q --allow-empty -m "docs: typo (#10)" && .mise/tasks/release/verify v0.1.1 --tagged
-fail  tag  v0.1.1 already exists at b18756a, not at HEAD.
+fail  tag  v0.1.1 already exists at 36660c2, not at HEAD.
 [exit 1]
 $ .mise/tasks/release/manual 0.1.2
 fail  CHANGELOG.md has no [0.1.2] section. Run `gitversioned release 0.1.2 --write` and commit it first.

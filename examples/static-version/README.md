@@ -30,11 +30,11 @@ file back, so nothing is committed:
 
 ```console
 $ gitversioned version --write
-1.4.1.dev20261125+bd86c17
-  pyproject.toml  1.4.1.dev20261125+bd86c17
+1.4.1.dev20261125+da09ece
+  pyproject.toml  1.4.1.dev20261125+da09ece
 $ uv build -q 2>&1; ls dist
-demo_uv-1.4.1.dev20261125+bd86c17-py3-none-any.whl
-demo_uv-1.4.1.dev20261125+bd86c17.tar.gz
+demo_uv-1.4.1.dev20261125+da09ece-py3-none-any.whl
+demo_uv-1.4.1.dev20261125+da09ece.tar.gz
 $ git checkout -q pyproject.toml && rm -rf dist && git status --short
 ```
 

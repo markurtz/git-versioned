@@ -20,7 +20,7 @@ fail  HEAD has no release tag. Publish from the tagged release commit, or run re
 [exit 1]
 $ gitversioned release 1.0.0 --write | tail -1 && git commit -qam "release: v1.0.0" && gitversioned release --tag
 Wrote CHANGELOG.md, Cargo.toml, package.json, pyproject.toml, Cargo.lock.
-tag       v1.0.0 at 0da3f23, created locally
+tag       v1.0.0 at f89c2d1, created locally
 $ gitversioned release --publish --dry-run
 publish   cargo publish --workspace --locked --dry-run
 publish   npm publish --dry-run

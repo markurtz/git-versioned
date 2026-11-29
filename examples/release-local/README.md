@@ -150,7 +150,7 @@ section:
 ```console
 $ git commit -qam "release: v1.3.0" && git push -q origin main
 $ gitversioned release --tag
-tag       v1.3.0 at 1252338, pushed
+tag       v1.3.0 at ed27445, pushed
 $ git ls-remote --tags origin | sed 's/^[0-9a-f]*\t//' | grep -v '\^{}'
 refs/tags/v1.2.0
 refs/tags/v1.3.0
@@ -194,7 +194,7 @@ newer than every release, and the changelog holds its section.
 ```console
 $ echo "e = 1" > src/relay/e.py && git add -A && git commit -qm "fix(core): one more fix" && git push -q origin main
 $ gitversioned check --tag v1.3.0
-fail  tag  v1.3.0 already exists at 1252338, not at HEAD.
+fail  tag  v1.3.0 already exists at ed27445, not at HEAD.
 [exit 1]
 $ gitversioned release 1.2.9 --tag
 fail  1.2.9 is not newer than v1.3.0.
@@ -223,7 +223,7 @@ $ gitversioned check --tag v1.3.1
 ok    tag        1.3.1, newer than v1.3.0
 ok    changelog  CHANGELOG.md has the section
 $ gitversioned release 1.3.1 --tag
-tag       v1.3.1 at 098285d, pushed
+tag       v1.3.1 at ae1ebc0, pushed
 $ gitversioned version
 1.3.1
 ```

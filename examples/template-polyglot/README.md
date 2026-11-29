@@ -60,28 +60,28 @@ workspace's own crates:
 ```console
 $ echo "x = 1" > src/template_polyglot/stats.py && git add -A && git commit -qm "feat(web): word cloud (#21)"
 $ gitversioned version --write
-0.3.1.dev20261125+ff071e4
-  CITATION.cff                       0.3.1-dev.20261125+ff071e4
-  Cargo.toml                         0.3.1-dev.20261125+ff071e4
-  apps/desktop/package.json          0.3.1-dev.20261125+ff071e4
-  apps/desktop/src-tauri/Cargo.toml  0.3.1-dev.20261125+ff071e4
-  apps/web/package.json              0.3.1-dev.20261125+ff071e4
-  crates/wasm/package.json           0.3.1-dev.20261125+ff071e4
-  packages/client/package.json       0.3.1-dev.20261125+ff071e4
-  src/template_polyglot/version.py   0.3.1.dev20261125+ff071e4
-  Cargo.lock                         0.3.1-dev.20261125+ff071e4
-  apps/desktop/src-tauri/Cargo.lock  0.3.1-dev.20261125+ff071e4
+0.3.1.dev20261125+99002f6
+  CITATION.cff                       0.3.1-dev.20261125+99002f6
+  Cargo.toml                         0.3.1-dev.20261125+99002f6
+  apps/desktop/package.json          0.3.1-dev.20261125+99002f6
+  apps/desktop/src-tauri/Cargo.toml  0.3.1-dev.20261125+99002f6
+  apps/web/package.json              0.3.1-dev.20261125+99002f6
+  crates/wasm/package.json           0.3.1-dev.20261125+99002f6
+  packages/client/package.json       0.3.1-dev.20261125+99002f6
+  src/template_polyglot/version.py   0.3.1.dev20261125+99002f6
+  Cargo.lock                         0.3.1-dev.20261125+99002f6
+  apps/desktop/src-tauri/Cargo.lock  0.3.1-dev.20261125+99002f6
 $ git diff Cargo.toml Cargo.lock | grep '^[-+][^-+]'
 -version = "0.0.0"
-+version = "0.3.1-dev.20261125+ff071e4"
++version = "0.3.1-dev.20261125+99002f6"
 -version = "0.0.0"
-+version = "0.3.1-dev.20261125+ff071e4"
++version = "0.3.1-dev.20261125+99002f6"
 -version = "0.0.0"
-+version = "0.3.1-dev.20261125+ff071e4"
++version = "0.3.1-dev.20261125+99002f6"
 -version = "0.0.0"
-+version = "0.3.1-dev.20261125+ff071e4"
++version = "0.3.1-dev.20261125+99002f6"
 -version = "0.0.0"
-+version = "0.3.1-dev.20261125+ff071e4"
++version = "0.3.1-dev.20261125+99002f6"
 -template-polyglot-core = { path = "crates/core", version = "0.0.0" }
 +template-polyglot-core = { path = "crates/core", version = "0.3.1-dev.20261125" }
 ```
@@ -108,7 +108,7 @@ apps/api/pyproject.toml:version = "0.0.0"
 crates/core/fuzz/Cargo.toml:version = "0.0.0"
 examples/text-stats/rust/Cargo.toml:version = "0.0.0"
 $ gitversioned version
-0.3.1.dev20261125+ff071e4
+0.3.1.dev20261125+99002f6
 $ git checkout -q . && git status --short
 ```
 
@@ -136,7 +136,7 @@ $ git diff CITATION.cff | grep '^+[^+]'
 +version: "0.3.1"
 +date-released: "2026-11-25"
 $ git commit -qam "release: v0.3.1" && git push -q && gitversioned release --tag
-tag       v0.3.1 at 5ad1986, pushed
+tag       v0.3.1 at d136e3c, pushed
 $ gitversioned version && gitversioned check --tag v0.3.1 | sed -n '1p'
 0.3.1
 ok    tag        0.3.1 at HEAD, newer than v0.3.0

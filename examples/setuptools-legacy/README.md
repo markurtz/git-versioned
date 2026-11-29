@@ -29,7 +29,7 @@ Before the first tag, the fallback from `setup.cfg` is the base:
 
 ```console
 $ git tag -d v0.4.2 >/dev/null && gitversioned version
-0.0.1.dev20261125+34335b3
+0.0.1.dev20261125+a182bd3
 ```
 
 ## How it works

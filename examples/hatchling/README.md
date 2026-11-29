@@ -46,9 +46,9 @@ dated by the commit and carrying the commit hash as a local part:
 ```console
 $ echo '"""A demo package."""' > src/demo_hatch/extra.py && git add -A && git commit -qm "fix: add a module"
 $ gitversioned version
-1.2.4.dev20261125+488b5b3
+1.2.4.dev20261125+44fb900
 $ gitversioned version --standard semver
-1.2.4-dev.20261125+488b5b3
+1.2.4-dev.20261125+44fb900
 ```
 
 The sdist builds again without git, from the version recorded in its

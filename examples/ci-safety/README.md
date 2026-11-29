@@ -65,7 +65,7 @@ to fix it:
 $ git clone -q --depth 1 "file://$PWD" ../shallow
 $ gitversioned version -C ../shallow
 WARNING shallow clone with no release tags reachable, so the version cannot be trusted. Fetch full history (fetch-depth: 0 on actions/checkout).
-0.1.0.dev20261125+4fb137b
+0.1.0.dev20261125+5babe9e
 $ CI=true gitversioned version -C ../shallow
 fail  shallow clone with no release tags reachable, so the version cannot be trusted. Fetch full history (fetch-depth: 0 on actions/checkout).
 [exit 3]
@@ -80,7 +80,7 @@ With the full history (`fetch-depth: 0`) the version is right again:
 
 ```console
 $ cd ../shallow && git fetch -q --unshallow --tags && CI=true gitversioned version
-1.3.1.dev20261125+4fb137b
+1.3.1.dev20261125+5babe9e
 ```
 
 ### A source tarball
@@ -94,9 +94,9 @@ $ CI=true gitversioned version -C ../at-tag
 1.3.0
 $ mkdir ../at-main && git archive HEAD | tar -x -C ../at-main
 $ CI=true gitversioned version -C ../at-main --explain
-version   1.3.1.dev20261125+4fb137b
+version   1.3.1.dev20261125+5babe9e
 type      dev
-current   1.3.0  (tag v1.3.0, 4fb137b, 2 commits since)
+current   1.3.0  (tag v1.3.0, 5babe9e, 2 commits since)
 note      base 1.3.0 from .git_archival.txt (v1.3.0)
 config    defaults  (0 keys set, 28 defaults)
 ```

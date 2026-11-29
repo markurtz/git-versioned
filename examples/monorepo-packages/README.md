@@ -35,7 +35,7 @@ $ echo "x = 1" > packages/core/src/mono_core/fast.py && git add -A && git commit
 $ gitversioned version
 1.0.0
 $ gitversioned version -p core
-0.5.1.dev20261125+7a3f4c7
+0.5.1.dev20261125+8186061
 $ gitversioned version -p core --next
 0.5.1
 $ gitversioned version --next
@@ -50,7 +50,7 @@ $ echo '<h1>hi</h1>' > packages/web/index.html && git add -A && git commit -qm "
 $ gitversioned version --next
 1.1.0
 $ gitversioned version --write | grep web
-  packages/web/package.json  1.0.1-dev.20261125+44b8223
+  packages/web/package.json  1.0.1-dev.20261125+42196a9
 $ git checkout -q packages/web
 ```
 
@@ -74,7 +74,7 @@ files     packages/core/CHANGELOG.md
 Nothing changed. Run with --write, --pr or --tag.
 $ gitversioned release -p core --write >/dev/null && git add -A && git commit -qm "release(core): core-v0.5.1"
 $ gitversioned release -p core --tag
-tag       core-v0.5.1 at 997d17e, created locally
+tag       core-v0.5.1 at 0c38b48, created locally
 $ git tag --list
 core-v0.5.0
 core-v0.5.1

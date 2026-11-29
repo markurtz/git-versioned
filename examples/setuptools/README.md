@@ -42,7 +42,7 @@ A commit after the tag builds a development version:
 ```console
 $ echo "x = 1" > src/demo_setuptools/extra.py && git add -A && git commit -qm "fix(core): add extra"
 $ rm -rf dist build && python -m build --wheel --no-isolation >/dev/null 2>&1 && ls dist
-demo_setuptools-2.1.1.dev20261125+474e126-py3-none-any.whl
+demo_setuptools-2.1.1.dev20261125+2557991-py3-none-any.whl
 ```
 
 `--no-isolation` is only here because the test runs against the gitversioned

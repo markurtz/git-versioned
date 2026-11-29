@@ -22,7 +22,7 @@ a development version. `check` reports it.
 ```console
 $ git init -q && git add -A && git commit -qm "feat: first version"
 $ gitversioned version
-0.1.0.dev20261125+d49ed04
+0.1.0.dev20261125+573608a
 $ gitversioned check | sed -n '1,2p'
 ok    config        defaults
 warn  git           no release tags match 'v{version}'; versions start from the fallback 0.1.0.
@@ -50,9 +50,9 @@ else prints SemVer.
 ```console
 $ echo "x = 1" > src/shapes/extra.py && git add -A && git commit -qm "feat: add extra"
 $ gitversioned version
-1.2.1.dev20261125+afe97a0
+1.2.1.dev20261125+fbda618
 $ gitversioned version --standard semver
-1.2.1-dev.20261125+afe97a0
+1.2.1-dev.20261125+fbda618
 ```
 
 Uncommitted changes add `.dirty` to the local part:
@@ -60,7 +60,7 @@ Uncommitted changes add `.dirty` to the local part:
 ```console
 $ echo "y = 2" >> src/shapes/extra.py
 $ gitversioned version
-1.2.1.dev20261125+afe97a0.dirty
+1.2.1.dev20261125+fbda618.dirty
 $ git checkout -q -- src/shapes/extra.py
 ```
 
@@ -76,9 +76,9 @@ or `"major"` moves it up, and `dev = "next"` asks the commits, here a `feat`:
 
 ```console
 $ GITVERSIONED__DEV=minor gitversioned version
-1.3.0.dev20261125+afe97a0
+1.3.0.dev20261125+fbda618
 $ GITVERSIONED__DEV=next gitversioned version
-1.3.0.dev20261125+afe97a0
+1.3.0.dev20261125+fbda618
 ```
 
 `date = "build"` dates the number by the build instead of the commit
@@ -86,7 +86,7 @@ $ GITVERSIONED__DEV=next gitversioned version
 
 ```console
 $ GITVERSIONED__DATE=build SOURCE_DATE_EPOCH=1798761600 gitversioned version
-1.2.1.dev20270101+afe97a0
+1.2.1.dev20270101+fbda618
 ```
 
 ### Nightly builds
@@ -123,7 +123,7 @@ $ gitversioned version --standard semver
 1.3.0-rc.1
 $ echo "z = 3" >> src/shapes/extra.py && git commit -qam "fix: tweak extra"
 $ gitversioned version
-1.3.0rc2.dev20261125+95dd958
+1.3.0rc2.dev20261125+103963a
 ```
 
 ### For scripts
@@ -133,15 +133,15 @@ $ gitversioned version
 ```console
 $ cd .. && gitversioned version -C version-shapes --json
 {
-  "version": "1.3.0rc2.dev20261125+95dd958",
-  "pep440": "1.3.0rc2.dev20261125+95dd958",
-  "semver": "1.3.0-rc.2.dev.20261125+95dd958",
+  "version": "1.3.0rc2.dev20261125+103963a",
+  "pep440": "1.3.0rc2.dev20261125+103963a",
+  "semver": "1.3.0-rc.2.dev.20261125+103963a",
   "type": "dev",
   "prerelease": true,
   "source": "tag",
   "tag": "v1.3.0-rc.1",
   "distance": 1,
-  "sha": "95dd958",
+  "sha": "103963a",
   "dirty": false,
   "warnings": [],
   "written": [],

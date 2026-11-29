@@ -114,7 +114,7 @@ $ gitversioned release --pr
 fail  HEAD is the merged release commit for v1.3.0-rc.1, which is not tagged yet. Run release --tag first.
 [exit 1]
 $ gitversioned release --tag
-tag       v1.3.0-rc.1 at 94eaaf3, pushed
+tag       v1.3.0-rc.1 at f36b5db, pushed
 $ gitversioned version
 1.3.0rc1
 ```
@@ -170,7 +170,7 @@ Merge it and tag it:
 ```console
 $ git merge -q --squash origin/release/next >/dev/null && git commit -qm "release: v1.3.0 (#59)" && git push -q && gh pr merge 59 --squash
 $ gitversioned release --tag
-tag       v1.3.0 at a0f0635, pushed
+tag       v1.3.0 at 0370b40, pushed
 $ git ls-remote --tags origin | sed 's/^[0-9a-f]*\t//'
 refs/tags/v1.2.0
 refs/tags/v1.3.0
