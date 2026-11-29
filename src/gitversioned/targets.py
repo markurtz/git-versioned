@@ -135,7 +135,7 @@ class Target:
         :returns: The first version value found, or ``None``.
         """
         for span in self.locate(text):
-            if span.kind == "version":
+            if span.kind == "version" and not span.insert:
                 return text[span.start : span.end]
         return None
 
@@ -147,26 +147,27 @@ class Target:
         :param values: Replacement per span kind.
         :returns: The new content.
         """
-        for span in sorted(
-            self.locate(text), key=lambda item: item.start, reverse=True
-        ):
-            if span.insert:
-                value = values.get(span.kind)
-                if value is None:
-                    continue
-                name = "date-released" if span.kind == "date" else span.kind
-                lead = "" if not text or text.endswith("\n") else "\n"
-                text = (
-                    f'{text[: span.start]}{lead}{name}: "{value}"\n{text[span.end :]}'
-                )
-                continue
+        edits: dict[tuple[int, int], str] = {}
+        added: set[tuple[int, int]] = set()
+        for span in self.locate(text):
             new = values.get(span.kind)
             if new is None:
                 continue
-            if span.kind == "req":
+            where = (span.start, span.end)
+            if span.insert:
+                # Keys added at one place stack up, the last located one first.
+                name = "date-released" if span.kind == "date" else span.kind
+                edits[where] = f'{name}: "{new}"\n' + edits.get(where, "")
+                added.add(where)
+            elif span.kind == "req":
                 operator = re.match(r"^[\^~=<>\s]*", text[span.start : span.end])
-                new = (operator.group(0) if operator else "") + new
-            text = text[: span.start] + new + text[span.end :]
+                edits[where] = (operator.group(0) if operator else "") + new
+            else:
+                edits[where] = new
+        for (start, end), new in sorted(edits.items(), reverse=True):
+            head = text[:start]
+            lead = "\n" if (start, end) in added and head[-1:] not in ("", "\n") else ""
+            text = head + lead + new + text[end:]
         return text
 
 
@@ -469,7 +470,8 @@ def _candidates(config: Config, base: Path) -> list[Path]:
     for path in files:
         # Only files discovery recognises by name are worth resolving: a large
         # repository lists far more files than it has manifests.
-        if not locators.is_known(path.name):
+        # A file deleted from the working tree is still listed by git.
+        if not locators.is_known(path.name) or not path.is_file():
             continue
         try:
             relative = path.resolve().relative_to(resolved_base)
