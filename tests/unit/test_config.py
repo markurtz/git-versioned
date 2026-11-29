@@ -311,9 +311,9 @@ class TestConfig:
         """No setting is required, but a nested entry's path is."""
         assert Config().version == "auto"
         with pytest.raises(ValidationError, match="path"):
-            Config(packages={"core": {}})  # ty: ignore[invalid-argument-type]
+            Config(packages={"core": {}})
         with pytest.raises(ValidationError, match="path"):
-            Config(targets=[{"key": "version"}])  # ty: ignore[invalid-argument-type]
+            Config(targets=[{"key": "version"}])
 
     @pytest.mark.sanity
     def test_marshalling(self, valid_instances: tuple[Config, dict[str, Any]]) -> None:
@@ -373,7 +373,7 @@ class TestConfig:
                 "core": {"path": "packages/core", "tag": "core-v{version}"},
                 "web": {"path": "packages/web"},
             },
-        )  # ty: ignore[invalid-argument-type]
+        )
         assert config.tag_and_scope(None) == ("v{version}", None)
         assert config.tag_and_scope("web") == ("v{version}", None)
         assert config.tag_and_scope("core") == ("core-v{version}", "packages/core")
@@ -389,7 +389,7 @@ class TestConfig:
                 "core": {"path": "packages/core", "tag": "core-v{version}"},
                 "web": {"path": "packages/web"},
             },
-        )  # ty: ignore[invalid-argument-type]
+        )
         assert config.own_tag_folders() == [(tmp_path / "packages/core").resolve()]
         assert Config(root=tmp_path).own_tag_folders() == []
 
@@ -414,7 +414,7 @@ class TestConfig:
         )
         config = Config(
             root=tmp_path, scopes=scopes, packages={"web": {"path": "packages/web"}}
-        )  # ty: ignore[invalid-argument-type]
+        )
         assert config.allowed_scopes() == expected
 
     @pytest.mark.sanity

@@ -39,7 +39,7 @@ def config(tmp_path: Path) -> Config:
             "core": {"path": "packages/core/", "tag": "core-v{version}"},
             "web": {"path": "packages/web"},
         },
-    )  # ty: ignore[invalid-argument-type]
+    )
 
 
 def add_change(config: Config, name: str, text: str) -> None:

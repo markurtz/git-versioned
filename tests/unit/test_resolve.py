@@ -362,7 +362,7 @@ class TestResolve:
         config = Config(
             root=repo.path,
             packages={"core": {"path": "core", "tag": "core-v{version}"}},
-        )  # ty: ignore[invalid-argument-type]
+        )
         template, scope = config.tag_and_scope("core")
         package = resolve(config, tag_template=template, path_scope=scope)
         assert (package.version, package.type, package.distance) == (
@@ -398,7 +398,7 @@ class TestResolve:
         resolved = resolve(Config(root=repo.path, version=setting))
         assert (resolved.version.pep440(), resolved.source) == (expected, source)
         assert resolved.type == "release"
-        assert expected.split("rc")[0] in resolved.notes[0]
+        assert expected.split("rc", maxsplit=1)[0] in resolved.notes[0]
 
     @pytest.mark.sanity
     def test_pin_argument(self, repo: RepoBuilder) -> None:

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared fixtures: scratch git repositories and a CLI runner."""
+"""Shared fixtures: scratch repositories, a CLI runner, a remote and a fake gh."""
 
 from __future__ import annotations
 
@@ -25,8 +25,17 @@ import pytest
 from typer.testing import CliRunner
 
 from gitversioned.cli import app
+from tests import fake_gh
 
-__all__ = ["CliResult", "RepoBuilder", "clean_env", "repo"]
+__all__ = [
+    "CliResult",
+    "RepoBuilder",
+    "clean_env",
+    "github_cli",
+    "no_gh",
+    "remote",
+    "repo",
+]
 
 
 class CliResult:
@@ -159,3 +168,30 @@ def repo(tmp_path: Path) -> RepoBuilder:
         },
     )
     return builder
+
+
+@pytest.fixture
+def remote(repo: RepoBuilder, tmp_path: Path) -> Path:
+    """Give the repository a bare ``origin`` on disk and push ``main`` to it."""
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    repo.git("remote", "add", "origin", str(bare))
+    repo.git("push", "-q", "origin", "main")
+    return bare
+
+
+@pytest.fixture
+def github_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Install the fake GitHub CLI and return its state file."""
+    state = tmp_path / "gh-state.json"
+    folder = fake_gh.install(tmp_path / "bin", state)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_STATE", str(state))
+    return state
+
+
+@pytest.fixture
+def no_gh(github_cli: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the GitHub CLI look signed out."""
+    del github_cli
+    monkeypatch.setenv("FAKE_GH_SIGNED_OUT", "1")
