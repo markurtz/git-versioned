@@ -210,8 +210,10 @@ class TestPublish:
             "cargo publish --workspace --locked --dry-run",
             "npm publish --workspaces --dry-run",
             "uv build --out-dir dist",
-            "uv publish --dry-run dist/demo-1.0.0-py3-none-any.whl "
-            "dist/demo-1.0.0.tar.gz",
+            (
+                "uv publish --dry-run dist/demo-1.0.0-py3-none-any.whl "
+                "dist/demo-1.0.0.tar.gz"
+            ),
         ]
 
     @pytest.mark.sanity
@@ -270,8 +272,10 @@ class TestSemverBreaks:
         [
             ("print('no semver update required')\n", False),
             (
-                "import sys\nprint('Summary semver requires new major version')\n"
-                "sys.exit(1)\n",
+                (
+                    "import sys\nprint('Summary semver requires new major version')\n"
+                    "sys.exit(1)\n"
+                ),
                 True,
             ),
         ],

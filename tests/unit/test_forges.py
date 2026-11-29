@@ -205,7 +205,7 @@ class TestForge:
         assert isinstance(forge, forge_type)
         assert (forge.root, forge.web) == (tmp_path, None)
         if not isinstance(forge, GitHub):
-            assert (forge.api, forge.project, forge.token) == ("", "", "")  # ty: ignore[unresolved-attribute]
+            assert (forge.api, forge.project, forge.token) == ("", "", "")  # ty: ignore[missing-attribute]
 
     @pytest.mark.sanity
     def test_invalid_initialization_values(self, tmp_path: Path) -> None:
@@ -461,17 +461,17 @@ class TestCurrent:
 
     @pytest.mark.smoke
     @pytest.mark.parametrize(
-        ("url", "setting", "variables", "expected"),
+        ("url", "setting", "expected"),
         [
-            ("https://github.com/acme/demo.git", "auto", {}, GitHub),
-            (None, "auto", {}, GitHub),
-            ("https://gitlab.com/acme/demo.git", "auto", {}, GitLab),
-            ("https://git.example/acme/demo.git", "auto", {"GITLAB_CI": "1"}, GitLab),
-            ("https://codeberg.org/acme/demo.git", "auto", {}, Gitea),
-            ("https://git.example/acme/demo", "auto", {"FORGEJO_ACTIONS": "1"}, Gitea),
-            ("https://github.com/acme/demo.git", "gitea", {}, Gitea),
-            ("https://git.example/acme/demo.git", "gitlab", {}, GitLab),
-            ("https://gitlab.com/acme/demo.git", "github", {}, GitHub),
+            ("https://github.com/acme/demo.git", "auto", GitHub),
+            (None, "auto", GitHub),
+            ("https://gitlab.com/acme/demo.git", "auto", GitLab),
+            ("https://git.example/acme/demo.git", "GITLAB_CI", GitLab),
+            ("https://codeberg.org/acme/demo.git", "auto", Gitea),
+            ("https://git.example/acme/demo", "FORGEJO_ACTIONS", Gitea),
+            ("https://github.com/acme/demo.git", "gitea", Gitea),
+            ("https://git.example/acme/demo.git", "gitlab", GitLab),
+            ("https://gitlab.com/acme/demo.git", "github", GitHub),
         ],
     )
     def test_invocation(
@@ -480,15 +480,17 @@ class TestCurrent:
         monkeypatch: pytest.MonkeyPatch,
         url: str | None,
         setting: str,
-        variables: dict[str, str],
         expected: type[Forge],
     ) -> None:
-        """The setting wins, then CI variables, then the host name."""
+        """The setting wins, then a CI variable, then the host name."""
         if url:
             repo.git("remote", "add", "origin", url)
-        for name, value in variables.items():
-            monkeypatch.setenv(name, value)
-        forge = forges.current(Config(root=repo.path, forge=setting))  # ty: ignore[invalid-argument-type]
+        config = Config(root=repo.path)
+        if setting.isupper():
+            monkeypatch.setenv(setting, "1")
+        else:
+            config = Config.model_validate({"root": repo.path, "forge": setting})
+        forge = forges.current(config)
         assert type(forge) is expected
         assert forge.root == repo.path
 
@@ -508,7 +510,7 @@ class TestCurrent:
             "secret",
         )
         monkeypatch.setenv("GITLAB_API_URL", "https://api.example/v4/")
-        assert forges.current(Config(root=repo.path)).api == "https://api.example/v4"  # ty: ignore[unresolved-attribute]
+        assert forges.current(Config(root=repo.path)).api == "https://api.example/v4"  # ty: ignore[missing-attribute]
         repo.git("remote", "set-url", "origin", "git@codeberg.org:acme/demo.git")
         monkeypatch.setenv("GITEA_TOKEN", "other")
         gitea = forges.current(Config(root=repo.path))

@@ -16,13 +16,13 @@
 
 from __future__ import annotations
 
-import io
 import json
 import re
 import subprocess
 import sys
 import tarfile
 import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -240,7 +240,7 @@ class TestS2NoSilentWrongVersion:
             capture_output=True,
         ).stdout
         target = tmp_path / "unpacked"
-        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        with tarfile.open(fileobj=BytesIO(data)) as archive:
             archive.extractall(target, filter="data")
         unpacked = RepoBuilder.__new__(RepoBuilder)
         unpacked.path = target

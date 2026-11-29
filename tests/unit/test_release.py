@@ -189,14 +189,16 @@ class TestChangelogPath:
         expected: str | None,
     ) -> None:
         """A package with its own tag has its own file; off means none."""
-        config = Config(
-            root=tmp_path,
-            changelog=changelog,
-            packages={
-                "core": {"path": "packages/core/", "tag": "core-v{version}"},
-                "web": {"path": "packages/web"},
-            },
-        )  # ty: ignore[invalid-argument-type]
+        config = Config.model_validate(
+            {
+                "root": tmp_path,
+                "changelog": changelog,
+                "packages": {
+                    "core": {"path": "packages/core/", "tag": "core-v{version}"},
+                    "web": {"path": "packages/web"},
+                },
+            }
+        )
         assert changelog_path(config, package) == expected
 
 
@@ -255,21 +257,19 @@ class TestPlanRelease:
 
     @pytest.mark.sanity
     @pytest.mark.parametrize(
-        ("arguments", "variables", "version", "note"),
+        ("arguments", "version", "note"),
         [
-            ({"version": "3.0.0"}, {}, "3.0.0", "set by VERSION, from 1.0.0"),
-            ({"bump": "major"}, {}, "2.0.0", "major, from --bump, from 1.0.0"),
-            ({"version": "patch"}, {}, "1.0.1", "patch, from VERSION, from 1.0.0"),
-            ({"pre": "rc"}, {}, "1.1.0rc1", "minor, from commits, from 1.0.0"),
-            ({"post": True}, {}, "1.0.0.post1", "set by --post, from 1.0.0"),
+            ({"version": "3.0.0"}, "3.0.0", "set by VERSION, from 1.0.0"),
+            ({"bump": "major"}, "2.0.0", "major, from --bump, from 1.0.0"),
+            ({"version": "patch"}, "1.0.1", "patch, from VERSION, from 1.0.0"),
+            ({"pre": "rc"}, "1.1.0rc1", "minor, from commits, from 1.0.0"),
+            ({"post": True}, "1.0.0.post1", "set by --post, from 1.0.0"),
             (
-                {},
                 {"GITVERSIONED__BUMP": "major"},
                 "2.0.0",
                 "major, from GITVERSIONED__BUMP, from 1.0.0",
             ),
             (
-                {},
                 {"GITVERSIONED__BUMP": "1.5.0"},
                 "1.5.0",
                 "set by GITVERSIONED__BUMP, from 1.0.0",
@@ -281,14 +281,14 @@ class TestPlanRelease:
         project: RepoBuilder,
         monkeypatch: pytest.MonkeyPatch,
         arguments: dict[str, Any],
-        variables: dict[str, str],
         version: str,
         note: str,
     ) -> None:
         """A version, a level, a kind or a variable replaces what commits ask for."""
-        for name, value in variables.items():
-            monkeypatch.setenv(name, value)
-        plan = plan_release(load_config(project.path), use_forge=False, **arguments)
+        options = {name: value for name, value in arguments.items() if name.islower()}
+        for name in arguments.keys() - options.keys():
+            monkeypatch.setenv(name, arguments[name])
+        plan = plan_release(load_config(project.path), use_forge=False, **options)
         assert (plan.version.pep440(), plan.level_note) == (version, note)
 
     @pytest.mark.sanity

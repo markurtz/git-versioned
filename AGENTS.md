@@ -45,7 +45,7 @@ This file provides repository-specific context, setup instructions, executable c
   - `scaffold.py`: The `init` step.
   - `errors.py`: Errors, each carrying its exit code (1 check failed, 2 usage or config, 3 environment).
   - `plugins/`: Hatchling, setuptools and Maturin build integrations.
-- `tests/`: `unit/` (isolated logic), `integration/` (settings and build backends) and `e2e/` (one class per user story, run through the CLI in real git repositories built by `tests/conftest.py`). `tests/fake_gh.py` stands in for `gh` and `tests/fake_forge.py` serves stand-in GitLab and Gitea APIs.
+- `tests/`: `unit/` (one file per source module, one class per public class or function), `integration/` (real builds through the build backends) and `e2e/` (one class per user story, run through the CLI in real git repositories). `tests/conftest.py` holds the shared fixtures, `tests/fake_gh.py` stands in for `gh` and `tests/fake_forge.py` serves stand-in GitLab and Gitea APIs. `tests/README.md` describes the layout and the tiers.
 - `examples/`: 29 runnable projects, one per topic, indexed by `examples/manifest.toml`. Each README's console transcripts are its test (`examples/conftest.py`); `examples/use-cases.toml` maps every use case to the examples that show it, and `examples/test_manifest.py` checks they agree.
 - `docs/`: Zensical documentation source.
 - `scripts/`: Developer and CI helpers, including `build_binary.py`, `generate_llms_full.py` and `generate_examples.py`.
@@ -56,7 +56,7 @@ This file provides repository-specific context, setup instructions, executable c
 - The surface is deliberately small. Do not add a command, a root setting or an option without an explicit request; behaviour that every repository should share is fixed in code, not configurable.
 - Results go to stdout and everything else to stderr. Every command supports `--json`.
 - File edits are scoped text edits that change only the version value. Never rewrite a manifest through a parser and serializer.
-- Tests for new behaviour belong in `tests/e2e` as a user story when the behaviour is visible from the command line.
+- Tests for new behaviour belong in `tests/e2e` as a user story when the behaviour is visible from the command line. Every public class, function and constant also has its unit test in `tests/unit/test_<module>.py`, laid out as `tests/README.md` describes.
 - After changing a guide, the source or `pyproject.toml`, run `python scripts/generate_llms_full.py`.
 - After changing behaviour an example shows, run `python -m pytest examples --update-examples`, read the diff, and run `python scripts/generate_examples.py` after changing `examples/manifest.toml` or `examples/use-cases.toml`.
 
