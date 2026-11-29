@@ -35,7 +35,7 @@ from typing import Literal
 from gitversioned import environment, forges, git
 from gitversioned.changelog import read_section
 from gitversioned.changes import read_changes
-from gitversioned.commits import parse_subject
+from gitversioned.commits import GENERATED_SUBJECTS, parse_subject
 from gitversioned.config import Config
 from gitversioned.errors import ConfigError
 from gitversioned.model import Version
@@ -134,7 +134,7 @@ def check_commits(config: Config, revision_range: str) -> list[Finding]:
     :param revision_range: A range such as ``origin/main..HEAD``.
     :return: One finding per invalid commit, or a single ``ok`` finding.
     """
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     if repo is None:
         return [Finding("fail", "commits", "not a git repository.", exit_code=3)]
     since, _, ref = revision_range.partition("..")
@@ -143,7 +143,7 @@ def check_commits(config: Config, revision_range: str) -> list[Finding]:
     commits = repo.commits(since, ref or "HEAD")
     problems: list[Finding] = []
     for commit in commits:
-        if commit.subject.startswith(("Merge ", 'Revert "')):
+        if commit.subject.startswith(GENERATED_SUBJECTS):
             continue
         found = check_title(config, commit.subject, area=commit.sha[:7])
         problems += [item for item in found if item.status == "fail"]
@@ -208,7 +208,7 @@ def check_tag(
                 "pre-release such as -rc.1.",
             )
         ]
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     existing: dict[str, Version] = {}
     at_head = ""
     if repo is not None:
@@ -217,7 +217,9 @@ def check_tag(
         existing = everything
         if config.branches:
             reachable = set(repo.tags_merged())
-            existing = {tag: v for tag, v in everything.items() if tag in reachable}
+            existing = {
+                tag: found for tag, found in everything.items() if tag in reachable
+            }
             conflict = _line_conflict(everything, version)
             if conflict:
                 return [conflict]
@@ -281,14 +283,14 @@ def _check_git(config: Config, repo: git.Repo | None) -> Finding:
         )
     tags = release_tags(config.tag, list(repo.tags_merged()))
     latest = latest_tag(tags)
-    if repo.is_shallow() and not tags:
+    if repo.shallow and not tags:
         return Finding(
             severity,
             "git",
             "shallow clone, no tags reachable. Set fetch-depth: 0 on actions/checkout.",
             exit_code=3,
         )
-    if repo.is_shallow():
+    if repo.shallow:
         return Finding(
             "warn",
             "git",
@@ -394,7 +396,7 @@ def check_repo(config: Config) -> list[Finding]:
     :return: One finding per area: config, git, targets, change files, archive
         file, forge.
     """
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     findings = [Finding("ok", "config", config.home), _check_git(config, repo)]
     findings += _check_targets(config)
     findings += _check_changes(config)

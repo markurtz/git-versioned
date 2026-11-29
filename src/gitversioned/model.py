@@ -168,7 +168,17 @@ class Version:
         """
         return self.pre is None and self.dev is None
 
-    def bump(self, level: str) -> Version:
+    @property
+    def build_type(self) -> BuildType:
+        """
+        :return: ``release`` without a development number, else ``nightly`` or
+            ``dev``.
+        """
+        if self.dev is None:
+            return "release"
+        return "nightly" if self.nightly else "dev"
+
+    def bump(self, level: Level) -> Version:
         """
         Return the next plain release at the given level.
 
@@ -226,7 +236,7 @@ class Version:
             return self.semver()
         return f"{self.release.semver()}.post{self.post}"
 
-    def render(self, standard: str) -> str:
+    def render(self, standard: Standard) -> str:
         """
         Print the version in the given standard.
 

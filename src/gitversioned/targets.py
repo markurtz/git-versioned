@@ -39,7 +39,7 @@ import re
 import string
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, Any
 
 from loguru import logger
 
@@ -55,16 +55,31 @@ if TYPE_CHECKING:
     from gitversioned.resolve import Resolved
 
 __all__ = [
+    "PRIVATE_CLASSIFIER",
     "Stamped",
     "Target",
     "all_targets",
     "discover",
+    "module_version",
     "only_version_changed",
     "python_module",
     "render_version_module",
+    "requires_gitversioned",
     "stamp",
 ]
 
+PRIVATE_CLASSIFIER: Annotated[
+    str, "Trove classifier of a Python project that is never uploaded"
+] = "Private :: Do Not Upload"
+
+_REQUIREMENT: Annotated[re.Pattern[str], "A requirement on gitversioned"] = re.compile(
+    r"^gitversioned\b"
+)
+_MODULE_VERSION: Annotated[
+    re.Pattern[str], "The version assignment of a generated module"
+] = re.compile(
+    r"""(?m)^__version__\s*=\s*(?:version\s*=\s*)?["'](?P<version>[^"']+)["']"""
+)
 _SKIP_DIRS = {
     "node_modules",
     "target",
@@ -184,12 +199,8 @@ def python_module(pyproject: Path) -> Path | None:
     except (OSError, tomllib.TOMLDecodeError):
         return None
     project = data.get("project", {})
-    build = data.get("build-system", {})
-    uses_plugin = str(build.get("build-backend", "")).startswith("gitversioned") or any(
-        re.match(r"^gitversioned\b", str(item).strip())
-        for item in build.get("requires", [])
-    )
-    if not uses_plugin:
+    backend = str(data.get("build-system", {}).get("build-backend", ""))
+    if not (backend.startswith("gitversioned") or requires_gitversioned(data)):
         return None
     if "version" not in project.get("dynamic", []) or not project.get("name"):
         return None
@@ -202,6 +213,28 @@ def python_module(pyproject: Path) -> Path | None:
         if (base / package).is_dir():
             return base / package / "version.py"
     return None
+
+
+def requires_gitversioned(pyproject: dict[str, Any]) -> bool:
+    """
+    Tell whether a project lists gitversioned as a build requirement.
+
+    :param pyproject: The parsed ``pyproject.toml``.
+    :returns: True when ``build-system.requires`` names gitversioned.
+    """
+    requires = pyproject.get("build-system", {}).get("requires", [])
+    return any(_REQUIREMENT.match(str(item).strip()) for item in requires)
+
+
+def module_version(text: str) -> str | None:
+    """
+    Read the version out of a generated ``version.py``.
+
+    :param text: The module's source.
+    :returns: The value of ``__version__``, or ``None``.
+    """
+    match = _MODULE_VERSION.search(text)
+    return match["version"] if match else None
 
 
 def _listed(config: Config, entry: TargetConfig) -> Target:
@@ -229,7 +262,7 @@ def _listed(config: Config, entry: TargetConfig) -> Target:
 
 def _candidates(config: Config, base: Path) -> list[Path]:
     """List the files discovery should look at under a folder."""
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     if repo is not None:
         files = [repo.top / name for name in repo.tracked_files()]
     else:
@@ -316,7 +349,7 @@ def _never_released(kind: str, text: str) -> bool:
     cargo-fuzz harness keep their placeholder versions.
     """
     if kind == "pyproject":
-        return "Private :: Do Not Upload" in text
+        return PRIVATE_CLASSIFIER in text
     if kind == "cargo":
         return re.search(r"(?m)^cargo-fuzz\s*=\s*true", text) is not None
     return False
@@ -518,7 +551,6 @@ def stamp(
     dry_run: bool = False,
     package: str | None = None,
     committed_only: bool = False,
-    generated_only: bool = False,
 ) -> list[Stamped]:
     """
     Write the resolved version into every target.
@@ -528,21 +560,17 @@ def stamp(
     :param dry_run: Compute the changes and diffs without touching any file.
     :param package: Limit the work to one package from ``[packages]``.
     :param committed_only: Skip targets the release pull request does not commit.
-    :param generated_only: Write only the generated ``version.py`` files, as a
-        build backend does.
     :return: One change per target, in discovery order.
     """
     changes: list[Stamped] = []
     for target in discover(config, package=package):
         if committed_only and not target.commit:
             continue
-        if generated_only and not target.generated:
-            continue
         relative = _relative(target.path, config.root)
         rendered = resolved.version.render(target.standard)
         old_text = read_exact(target.path) if target.path.is_file() else ""
         if target.generated:
-            old = _generated_version(old_text)
+            old = module_version(old_text)
             new_text = render_version_module(resolved, config)
         else:
             old = target.current(old_text)
@@ -571,14 +599,6 @@ def stamp(
             )
         )
     return changes
-
-
-def _generated_version(text: str) -> str | None:
-    """Read the version out of a generated module."""
-    match = re.search(
-        r"""(?m)^__version__\s*=\s*(?:version\s*=\s*)?["']([^"']+)["']""", text
-    )
-    return match.group(1) if match else None
 
 
 def _relative(path: Path, root: Path) -> str:

@@ -39,7 +39,14 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from gitversioned import git
 from gitversioned.compat import tomllib
@@ -207,6 +214,7 @@ class Config(BaseModel):
     root: Path = Field(default_factory=Path.cwd, exclude=True)
     home: str = Field(default="defaults", exclude=True)
     keys_set: tuple[str, ...] = Field(default=(), exclude=True)
+    _repo: list[git.Repo | None] = PrivateAttr(default_factory=list)
 
     @classmethod
     def key_names(cls) -> list[str]:
@@ -214,6 +222,16 @@ class Config(BaseModel):
         :return: The names of the settings a home may hold.
         """
         return [name for name, field in cls.model_fields.items() if not field.exclude]
+
+    @property
+    def repo(self) -> git.Repo | None:
+        """
+        :return: The git repository holding the project root, opened once per
+            configuration, or ``None`` outside a work tree.
+        """
+        if not self._repo:
+            self._repo.append(git.Repo.open(self.root))
+        return self._repo[0]
 
     def package(self, name: str) -> PackageConfig:
         """
@@ -405,17 +423,21 @@ def find_root(start: Path) -> Path:
     :param start: Folder the command was started in.
     :return: The project root.
     """
+    return _locate(start)[0]
+
+
+def _locate(start: Path) -> tuple[Path, git.Repo | None]:
     start = start.resolve()
     repo = git.Repo.open(start)
     top = repo.top if repo is not None else None
     current = start
     while True:
         if find_homes(current) or (current / "PKG-INFO").is_file():
-            return current
+            return current, repo
         if current in (top, current.parent):
             break
         current = current.parent
-    return top if top is not None and start.is_relative_to(top) else start
+    return (top if top is not None and start.is_relative_to(top) else start), repo
 
 
 _RETIRED: dict[str, str] = {
@@ -461,7 +483,7 @@ def load_config(
     :raises ConfigError: For two homes, an unknown key or an invalid value.
     """
     environment = os.environ if env is None else env
-    root = find_root(start or Path.cwd())
+    root, repo = _locate(start or Path.cwd())
     homes = find_homes(root)
     if len(homes) > 1:
         names = " and ".join(label for label, _ in homes)
@@ -507,6 +529,7 @@ def load_config(
         )
         raise ConfigError(f"invalid config in {label}: {problems}") from error
     config.root = root
+    config._repo.append(repo)  # noqa: SLF001
     config.home = label
     config.keys_set = tuple(keys_set)
     logger.info(f"settings from {label}: {', '.join(keys_set) or 'all defaults'}")

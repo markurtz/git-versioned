@@ -42,7 +42,7 @@ from gitversioned.errors import (
     GitVersionedError,
     NothingToReleaseError,
 )
-from gitversioned.model import Version
+from gitversioned.model import Standard, Version
 from gitversioned.release import ReleasePlan, plan_release
 from gitversioned.resolve import Resolved, resolve
 from gitversioned.targets import stamp
@@ -70,7 +70,9 @@ __all__ = [
 __version__ = "0.4.0"
 
 
-def get_version(root: Path | str | None = None, *, standard: str = "pep440") -> str:
+def get_version(
+    root: Path | str | None = None, *, standard: Standard = "pep440"
+) -> str:
     """
     Resolve the version of a project as text.
 

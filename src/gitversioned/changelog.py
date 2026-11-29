@@ -96,7 +96,7 @@ _SECTION_RE = re.compile(r"(?m)^## \[?(?P<version>[^\]\s]+)\]?.*$")
 _UNRELEASED = "unreleased"
 _BULLET_RE = re.compile(
     r"^\s*[-*]\s+(?:\*\*(?P<scope>[^*:]+)\*\*:\s+)?(?P<breaking>\*\*Breaking:\*\*\s+)?"
-    r"(?P<text>.+?)(?:\s+\((?:\[#(?P<link>\d+)\]\([^)]*\)|#(?P<pr>\d+))\))?\s*$"
+    r"(?P<text>.+?)(?:\s+\((?:\[#(?P<link>\d+)\]\([^)]*\)|#(?P<plain>\d+))\))?\s*$"
 )
 _BLOCK_RE = re.compile(r"(?ims)^#{2,3}\s+changelog\s*$\n(?P<body>.*?)(?=^#{1,2}\s|\Z)")
 
@@ -109,14 +109,14 @@ class Entry:
     :param kind: Keep a Changelog heading the entry goes under.
     :param scope: Scope shown in bold, when the change has one.
     :param text: What changed.
-    :param pr: Pull request number, when known.
+    :param pull_request: Pull request number, when known.
     :param breaking: True for a breaking change.
     """
 
     kind: str
     scope: str | None
     text: str
-    pr: int | None = None
+    pull_request: int | None = None
     breaking: bool = False
 
 
@@ -193,7 +193,7 @@ def _from_block(
     body: str,
     default_kind: str,
     scope: str | None,
-    pr: int | None,
+    number: int | None,
     kinds: tuple[str, ...] = KINDS,
 ) -> list[Entry]:
     """Read the entries of a ``## Changelog`` block in a pull request body."""
@@ -210,7 +210,7 @@ def _from_block(
             continue
         bullet = re.match(r"^\s*[-*]\s+(?P<text>.+)$", line)
         if bullet:
-            entries.append(Entry(kind, scope, bullet["text"].strip(), pr))
+            entries.append(Entry(kind, scope, bullet["text"].strip(), number))
     return entries
 
 
@@ -232,7 +232,7 @@ def _lookup(
 ) -> tuple[ParsedCommit | None, int | None, PullRequest | None]:
     """Parse a commit, preferring its pull request's title when there is one."""
     parsed = parse_subject(commit.subject, commit.body, commit.sha)
-    number = parsed.pr if parsed else pr_number(commit.subject)
+    number = parsed.pull_request if parsed else pr_number(commit.subject)
     request = known.get(number) if number is not None else None
     if request is not None:
         retitled = parse_subject(request.title, request.body)
@@ -297,9 +297,13 @@ def _bullet(entry: Entry, links: _Links, *, scope: bool = True) -> str:
         text = f"**Breaking:** {text}"
     if scope and entry.scope:
         text = f"**{entry.scope}**: {text}"
-    if entry.pr is not None:
+    if entry.pull_request is not None:
         base, sign = links
-        link = f"[{sign}{entry.pr}]({base}/{entry.pr})" if base else f"{sign}{entry.pr}"
+        link = (
+            f"[{sign}{entry.pull_request}]({base}/{entry.pull_request})"
+            if base
+            else f"{sign}{entry.pull_request}"
+        )
         text += f" ({link})"
     return f"- {text}"
 
@@ -336,7 +340,9 @@ def _body(entries: list[Entry], style: Style, links: _Links) -> list[str]:
     changes = [entry for entry in entries if entry.kind != MIGRATIONS]
     kinds = (
         *style.kinds,
-        *dict.fromkeys(e.kind for e in changes if e.kind not in style.kinds),
+        *dict.fromkeys(
+            entry.kind for entry in changes if entry.kind not in style.kinds
+        ),
     )
     if style.layout != "scope":
         return _by_kind(changes, kinds, "###", links, scope=True)
@@ -355,7 +361,7 @@ def _migrations(entries: list[Entry], links: _Links) -> list[str]:
     chosen = [entry for entry in entries if entry.kind == MIGRATIONS]
     if not chosen:
         return []
-    return [f"### {MIGRATIONS}", "", *(_bullet(e, links) for e in chosen), ""]
+    return [f"### {MIGRATIONS}", "", *(_bullet(entry, links) for entry in chosen), ""]
 
 
 def render_section(  # noqa: PLR0913
@@ -484,7 +490,7 @@ def _parse_entries(body: str, kinds: tuple[str, ...] = KINDS) -> list[Entry]:
             continue
         bullet = _BULLET_RE.match(line)
         if bullet:
-            number = bullet["link"] or bullet["pr"]
+            number = bullet["link"] or bullet["plain"]
             entries.append(
                 Entry(
                     kind,

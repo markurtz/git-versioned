@@ -28,12 +28,13 @@ Example:
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from gitversioned import git
+from gitversioned.compat import tomllib
 from gitversioned.config import Config
 from gitversioned.editors import write_exact
+from gitversioned.targets import requires_gitversioned
 
 __all__ = ["ARCHIVE_TEMPLATE", "scaffold"]
 
@@ -101,7 +102,7 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
             actions.append(
                 ("edit", "pyproject.toml", "+ [tool.hatch.build.hooks.gitversioned]")
             )
-        if not _requires_gitversioned(text):
+        if not _requires(text):
             actions.append(
                 (
                     "todo",
@@ -112,9 +113,8 @@ def scaffold(config: Config) -> list[tuple[str, str, str]]:
     return actions
 
 
-def _requires_gitversioned(text: str) -> bool:
-    """Tell whether a pyproject lists gitversioned as a build requirement."""
-    match = re.search(
-        r"(?ms)^\[build-system\].*?^requires\s*=\s*\[(?P<items>[^\]]*)\]", text
-    )
-    return bool(match and re.search(r"[\"']gitversioned\b", match["items"]))
+def _requires(text: str) -> bool:
+    try:
+        return requires_gitversioned(tomllib.loads(text))
+    except tomllib.TOMLDecodeError:
+        return False

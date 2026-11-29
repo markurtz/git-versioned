@@ -31,12 +31,12 @@ Example:
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
 from gitversioned.compat import tomllib
 from gitversioned.plugins import resolve_for_build
+from gitversioned.targets import requires_gitversioned
 
 __all__ = ["finalize_distribution_options", "setup_keyword"]
 
@@ -50,8 +50,7 @@ def _opted_in(root: Path) -> bool:
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return False
-    requires = data.get("build-system", {}).get("requires", [])
-    return any(re.match(r"^gitversioned\b", str(item).strip()) for item in requires)
+    return requires_gitversioned(data)
 
 
 def _apply(dist: Any) -> None:

@@ -157,9 +157,6 @@ def match_tag(template: str, name: str) -> Version | None:
     return version
 
 
-_VERSION_LIKE_RE = re.compile(r"\d+\.\d+\.\d+")
-
-
 def release_tags(template: str, names: list[str]) -> dict[str, Version]:
     """
     Keep the tag names that are release tags for a template.
@@ -332,19 +329,16 @@ def resolve(
             pinned, source, note = found
     if pinned:
         version = Version.parse(pinned)
-        kind: BuildType = "release"
-        if version.dev is not None:
-            kind = "nightly" if version.nightly else "dev"
         return Resolved(
             version=version,
-            type=kind,
+            type=version.build_type,
             source=source,
             notes=[note or f"pinned to {pinned}"],
         )
 
     warnings: list[str] = []
     fallback = Version.parse(config.fallback)
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     if repo is not None and repo.head() is None:
         repo = None
     if (
@@ -399,7 +393,7 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
     if Version.try_parse(setting) is not None:
         return setting, "pin", f"pinned to {setting}"
     if setting in ("branch", "commit"):
-        repo = git.Repo.open(config.root)
+        repo = config.repo
         if setting == "branch":
             text = (repo.branch() if repo else None) or environment.ci_branch()
         else:
@@ -478,7 +472,7 @@ def _resolve_with_git(  # noqa: PLR0913
         resolved.base = tags[best]
         since = merged[best]
         resolved.notes.append(f"base {tags[best].pep440()} from tag {best}")
-    elif repo.is_shallow():
+    elif repo.shallow:
         _problem(
             "shallow clone with no release tags reachable, so the version cannot "
             "be trusted. Fetch full history (fetch-depth: 0 on actions/checkout).",
@@ -492,7 +486,7 @@ def _resolve_with_git(  # noqa: PLR0913
         resolved.notes.append(message)
         # Version-like tags in another spelling are a misconfigured template, not
         # a new repository: say so rather than silently using the fallback.
-        lookalikes = sorted(name for name in merged if _VERSION_LIKE_RE.search(name))
+        lookalikes = sorted(name for name in merged if _SOURCE_VERSION_RE.search(name))
         if lookalikes:
             many = len(lookalikes) > 1
             noun = "tags" if many else "tag"
@@ -594,14 +588,9 @@ def _resolve_without_git(
     sdist = git.read_sdist_version(config.root)
     version = Version.try_parse(sdist) if sdist else None
     if version is not None:
-        kind = (
-            "release"
-            if version.dev is None
-            else ("nightly" if version.nightly else "dev")
-        )
         return Resolved(
             version=version,
-            type=kind,
+            type=version.build_type,
             source="sdist",
             notes=[f"version {sdist} from PKG-INFO"],
             warnings=warnings,

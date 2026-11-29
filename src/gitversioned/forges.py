@@ -549,22 +549,21 @@ def remote(repo: git.Repo | None) -> tuple[str, str, str] | None:
     :param repo: The repository.
     :returns: The scheme, host and ``owner/name`` path, or ``None``.
     """
-    url = repo.git("remote", "get-url", "origin", check=False) if repo else None
+    url = repo.origin() if repo else None
     match = _REMOTE_RE.match((url or "").strip())
     if match is None:
         return None
     return match["scheme"] or "https", match["host"], match["path"]
 
 
-def current(config: Config, repo: git.Repo | None = None) -> Forge:
+def current(config: Config) -> Forge:
     """
     Build the forge for a repository.
 
     :param config: The loaded configuration.
-    :param repo: The repository, when the caller already opened it.
     :returns: The forge, which may not be available.
     """
-    found = remote(repo or git.Repo.open(config.root))
+    found = remote(config.repo)
     scheme, host, path = found or ("https", None, "")
     web = f"https://{host}/{path}" if host else None
     kind = _kind(config, host)

@@ -34,9 +34,10 @@ from __future__ import annotations
 
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, overload
 
 from gitversioned import environment
 
@@ -49,7 +50,12 @@ __all__ = [
     "run",
 ]
 
-ARCHIVE_FILE = ".git_archival.txt"
+ARCHIVE_FILE: Annotated[str, "File that git archive fills in on export"] = (
+    ".git_archival.txt"
+)
+_CHANGING_COMMANDS: Annotated[
+    frozenset[str], "git commands after which cached answers are stale"
+] = frozenset({"add", "checkout", "commit", "fetch", "push", "reset", "tag"})
 _FIELD_SEP = "\x1f"
 _RECORD_SEP = "\x1e"
 _STATUS_PREFIX = 3
@@ -114,17 +120,24 @@ class ArchiveInfo:
     date: datetime | None
 
 
-@dataclass(frozen=True)
+@dataclass
 class Repo:
     """
-    A git repository seen from a project folder inside it.
+    A git repository, with the answers that cannot change mid-command cached.
+
+    The head, branch, tags and file list are read from git once. A command run
+    through :meth:`git` that changes the repository (a checkout, a commit, a
+    tag) drops what was cached.
 
     :param top: Repository root.
-    :param cwd: Project folder the commands run from.
+    :param shallow: True when history was cut by a shallow clone.
     """
 
     top: Path
-    cwd: Path
+    shallow: bool = False
+    _cache: dict[tuple[str, ...], str | None] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @classmethod
     def open(cls, cwd: Path) -> Repo | None:
@@ -137,10 +150,15 @@ class Repo:
         """
         if not cwd.is_dir():
             return None
-        top = run(["rev-parse", "--show-toplevel"], cwd, check=False)
-        if not top:
+        out = run(
+            ["rev-parse", "--show-toplevel", "--is-shallow-repository"],
+            cwd,
+            check=False,
+        )
+        if not out:
             return None
-        return cls(top=Path(top).resolve(), cwd=cwd.resolve())
+        top, _, shallow = out.partition("\n")
+        return cls(top=Path(top).resolve(), shallow=shallow.strip() == "true")
 
     def git(self, *args: str, check: bool = True) -> str | None:
         """
@@ -150,6 +168,8 @@ class Repo:
         :param check: When False, failure returns ``None``.
         :return: The command output.
         """
+        if args and args[0] in _CHANGING_COMMANDS:
+            self._cache.clear()
         return run(list(args), self.top, check=check)
 
     def head(self) -> str | None:
@@ -157,7 +177,7 @@ class Repo:
         :return: The full hash of ``HEAD``, or ``None`` in a repository with no
             commits.
         """
-        return self.git("rev-parse", "--verify", "-q", "HEAD", check=False) or None
+        return self._once("rev-parse", "--verify", "-q", "HEAD")
 
     def head_date(self) -> datetime | None:
         """
@@ -179,13 +199,13 @@ class Repo:
         """
         :return: The current branch name, or ``None`` on a detached ``HEAD``.
         """
-        return self.git("symbolic-ref", "--short", "-q", "HEAD", check=False) or None
+        return self._once("symbolic-ref", "--short", "-q", "HEAD")
 
-    def is_shallow(self) -> bool:
+    def origin(self) -> str | None:
         """
-        :return: True when history was cut by a shallow clone.
+        :return: The address of the ``origin`` remote, or ``None`` without one.
         """
-        return self.git("rev-parse", "--is-shallow-repository", check=False) == "true"
+        return self._once("remote", "get-url", "origin")
 
     def tags_merged(self, ref: str = "HEAD") -> dict[str, str]:
         """
@@ -196,16 +216,16 @@ class Repo:
         :param ref: Ref the tags must be reachable from.
         :return: Tag name to commit hash.
         """
-        out = self.git(
+        out = self._once(
             "for-each-ref",
             "--merged",
             ref,
             "--format=%(refname:short)%1f%(objectname)%1f%(*objectname)",
             "refs/tags",
-            check=False,
+            default="",
         )
         tags: dict[str, str] = {}
-        for line in (out or "").splitlines():
+        for line in out.splitlines():
             name, obj, peeled = (line.split(_FIELD_SEP) + ["", ""])[:3]
             tags[name] = peeled or obj
         return tags
@@ -214,8 +234,7 @@ class Repo:
         """
         :return: Every tag name in the repository.
         """
-        out = self.git("tag", "--list", check=False)
-        return out.splitlines() if out else []
+        return self._once("tag", "--list", default="").splitlines()
 
     def distance(self, since: str | None, ref: str = "HEAD") -> int:
         """
@@ -303,10 +322,9 @@ class Repo:
         """
         :return: Tracked and untracked-but-not-ignored files, relative to the root.
         """
-        out = self.git(
-            "ls-files", "--cached", "--others", "--exclude-standard", check=False
-        )
-        return out.splitlines() if out else []
+        return self._once(
+            "ls-files", "--cached", "--others", "--exclude-standard", default=""
+        ).splitlines()
 
     def tracks(self, folder: Path) -> bool:
         """
@@ -326,6 +344,17 @@ class Repo:
         :return: The relative path.
         """
         return path.resolve().relative_to(self.top).as_posix()
+
+    @overload
+    def _once(self, *args: str, default: str) -> str: ...
+
+    @overload
+    def _once(self, *args: str, default: None = None) -> str | None: ...
+
+    def _once(self, *args: str, default: str | None = None) -> str | None:
+        if args not in self._cache:
+            self._cache[args] = run(list(args), self.top, check=False)
+        return self._cache[args] or default
 
 
 def read_archive(root: Path) -> ArchiveInfo | None:

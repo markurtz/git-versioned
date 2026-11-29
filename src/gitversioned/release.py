@@ -167,7 +167,7 @@ def _require_own_tag(config: Config, package: str | None) -> None:
 
 def _require_repo(config: Config) -> git.Repo:
     """Open the repository or fail with an environment error."""
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     if repo is None or repo.head() is None:
         raise EnvironmentProblemError("a release needs a git repository with commits.")
     return repo
@@ -182,7 +182,7 @@ def _pull_requests(
         return requests
     for commit in commits:
         parsed = parse_subject(commit.subject)
-        number = parsed.pr if parsed else None
+        number = parsed.pull_request if parsed else None
         if number is None or number in requests:
             continue
         found = forge.pull_request(number)
@@ -198,7 +198,11 @@ def _label_bump(
     best: Level | None = None
     for commit in commits:
         parsed = parse_subject(commit.subject)
-        request = requests.get(parsed.pr) if parsed and parsed.pr else None
+        request = (
+            requests.get(parsed.pull_request)
+            if parsed and parsed.pull_request
+            else None
+        )
         for label in request.labels if request else ():
             level = _BUMP_LABELS.get(label)
             if level and (best is None or LEVEL_RANK[level] > LEVEL_RANK[best]):
@@ -353,7 +357,7 @@ def plan_release(  # noqa: PLR0913, PLR0914
     _require_own_tag(config, package)
     template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
-    forge = forges.current(config, repo)
+    forge = forges.current(config)
 
     merged = repo.tags_merged()
     tags = release_tags(template, list(merged))
@@ -674,7 +678,7 @@ def tag_release(
     else:
         repo.git("tag", name)
     pushed = False
-    if push and repo.git("remote", "get-url", "origin", check=False):
+    if push and repo.origin():
         repo.git("push", "-q", "origin", f"refs/tags/{name}")
         pushed = True
     else:

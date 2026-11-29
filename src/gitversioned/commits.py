@@ -25,7 +25,7 @@ Example:
     from gitversioned.commits import parse_subject, level_of
 
     parsed = parse_subject("feat(cli)!: drop the old commands (#12)")
-    assert parsed is not None and parsed.breaking and parsed.pr == 12
+    assert parsed is not None and parsed.breaking and parsed.pull_request == 12
     assert level_of(parsed) == "major"
 """
 
@@ -34,12 +34,15 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Annotated
 
 from gitversioned.errors import ConfigError, NothingToReleaseError
 from gitversioned.git import Commit
 from gitversioned.model import Level, LevelName, Version
 
 __all__ = [
+    "AUTOSQUASH_SUBJECTS",
+    "GENERATED_SUBJECTS",
     "LEVEL_RANK",
     "NO_RELEASE_TYPES",
     "BumpPlan",
@@ -53,6 +56,12 @@ __all__ = [
     "pr_number",
 ]
 
+GENERATED_SUBJECTS: Annotated[
+    tuple[str, ...], "How subjects that git writes itself start"
+] = ("Merge ", 'Revert "')
+AUTOSQUASH_SUBJECTS: Annotated[
+    tuple[str, ...], "How subjects that a later rebase folds away start"
+] = ("fixup! ", "squash! ", "amend! ")
 NO_RELEASE_TYPES: frozenset[str] = frozenset({"chore", "ci", "test", "release"})
 LEVEL_RANK: dict[Level, int] = {"patch": 1, "minor": 2, "major": 3}
 
@@ -61,7 +70,7 @@ _SUBJECT_RE = re.compile(
     r"(?:\((?P<scope>[^()\r\n]+)\))?"
     r"(?P<breaking>!)?: (?P<subject>\S.*)$"
 )
-_PR_RE = re.compile(r"\s*\([#!](?P<pr>\d+)\)\s*$")
+_PR_RE = re.compile(r"\s*\([#!](?P<number>\d+)\)\s*$")
 _BREAKING_RE = re.compile(r"^BREAKING[ -]CHANGE: ", re.MULTILINE)
 _MERGE_RE = re.compile(r"^Merge (branch|pull request|remote-tracking branch|tag) ")
 
@@ -75,7 +84,7 @@ class ParsedCommit:
     :param scope: Scope in parentheses, when present.
     :param breaking: True for a ``!`` marker or a ``BREAKING CHANGE:`` footer.
     :param subject: Description after the colon, without the pull request suffix.
-    :param pr: Pull request number from a ``(#N)`` suffix, when present.
+    :param pull_request: Pull request number from a ``(#N)`` suffix, when present.
     :param sha: Commit hash, when the subject came from a commit.
     """
 
@@ -83,7 +92,7 @@ class ParsedCommit:
     scope: str | None
     breaking: bool
     subject: str
-    pr: int | None = None
+    pull_request: int | None = None
     sha: str | None = None
 
 
@@ -134,15 +143,15 @@ def parse_subject(
     if match is None:
         return None
     text = match["subject"]
-    pr = pr_number(text)
-    if pr is not None:
+    number = pr_number(text)
+    if number is not None:
         text = _PR_RE.sub("", text)
     return ParsedCommit(
         type=match["type"].lower(),
         scope=match["scope"].strip() if match["scope"] else None,
         breaking=bool(match["breaking"]) or bool(_BREAKING_RE.search(body)),
         subject=text.strip(),
-        pr=pr,
+        pull_request=number,
         sha=sha,
     )
 
@@ -155,7 +164,7 @@ def pr_number(subject: str) -> int | None:
     :return: The number from a ``(#N)`` or ``(!N)`` suffix, or ``None``.
     """
     found = _PR_RE.search(subject)
-    return int(found["pr"]) if found else None
+    return int(found["number"]) if found else None
 
 
 def level_of(

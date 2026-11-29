@@ -21,7 +21,6 @@ Each integration resolves the version once and writes the generated
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from gitversioned.config import Config, load_config
@@ -29,7 +28,12 @@ from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
 from gitversioned.resolve import Resolved, resolve
-from gitversioned.targets import Stamped, python_module, render_version_module
+from gitversioned.targets import (
+    Stamped,
+    module_version,
+    python_module,
+    render_version_module,
+)
 
 __all__ = ["build_package", "resolve_for_build"]
 
@@ -76,7 +80,8 @@ def resolve_for_build(
         old = read_exact(module) if module.is_file() else ""
         # An unpacked sdist ships the module written from git, with the tag and
         # commit that PKG-INFO lacks: keep it while it names the same version.
-        if resolved.source == "sdist" and _module_version(old) == resolved.version:
+        kept = Version.try_parse(module_version(old) or "")
+        if resolved.source == "sdist" and kept == resolved.version:
             text = old
         if old != text:
             write_exact(module, text)
@@ -91,9 +96,3 @@ def resolve_for_build(
             )
         )
     return resolved, changes
-
-
-def _module_version(text: str) -> Version | None:
-    """Read ``__version__`` back out of a generated module."""
-    found = re.search(r'^__version__ = version = "(?P<version>[^"]+)"$', text, re.M)
-    return Version.try_parse(found["version"]) if found else None

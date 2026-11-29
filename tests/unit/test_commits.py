@@ -49,7 +49,7 @@ class TestParseSubject:
             parsed.scope,
             parsed.breaking,
             parsed.subject,
-            parsed.pr,
+            parsed.pull_request,
         ) == (
             "feat",
             "cli",

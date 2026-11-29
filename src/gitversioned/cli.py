@@ -40,7 +40,7 @@ from typing import Annotated, Any, cast, get_args
 
 import typer
 
-from gitversioned import __version__, environment, git
+from gitversioned import __version__, environment
 from gitversioned.changes import write_change
 from gitversioned.checks import (
     Finding,
@@ -50,7 +50,12 @@ from gitversioned.checks import (
     check_title,
     worst_exit_code,
 )
-from gitversioned.commits import level_text, next_version
+from gitversioned.commits import (
+    AUTOSQUASH_SUBJECTS,
+    GENERATED_SUBJECTS,
+    level_text,
+    next_version,
+)
 from gitversioned.config import Config, load_config
 from gitversioned.errors import (
     ConfigError,
@@ -110,7 +115,6 @@ _PRE = ("rc", "beta", "alpha")
 _TYPES = ("dev", "nightly", "release")
 _STANDARDS: tuple[str, ...] = get_args(Standard)
 _MAX_LISTED = 5
-_GENERATED_SUBJECTS = ("Merge ", 'Revert "', "fixup! ", "squash! ", "amend! ")
 
 
 def _print_version(value: bool) -> None:
@@ -179,7 +183,7 @@ def _command(function: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
-def _default_standard(config: Config) -> str:
+def _default_standard(config: Config) -> Standard:
     """Pick PEP 440 for a Python project and SemVer otherwise."""
     pyproject = config.root / "pyproject.toml"
     if pyproject.is_file() and "[project]" in pyproject.read_text(encoding="utf-8"):
@@ -207,7 +211,7 @@ def _next(
 
 
 def _explain(
-    config: Config, resolved: Resolved, upcoming: Version | None, standard: str
+    config: Config, resolved: Resolved, upcoming: Version | None, standard: Standard
 ) -> list[str]:
     """Build the lines of an ``--explain`` report."""
     lines: list[str] = []
@@ -320,7 +324,7 @@ def version_command(
         tag_template=template,
         path_scope=scope,
     )
-    spelling = standard or _default_standard(config)
+    spelling = cast("Standard | None", standard) or _default_standard(config)
     upcoming: Version | None = None
     if next_release:
         upcoming = _next(config, resolved, bump, pre)
@@ -347,7 +351,7 @@ def version_command(
 
 
 def _version_json(
-    resolved: Resolved, spelling: str, changes: list[Stamped]
+    resolved: Resolved, spelling: Standard, changes: list[Stamped]
 ) -> dict[str, Any]:
     """Build the JSON document for the version command."""
     shown = resolved.version
@@ -479,7 +483,7 @@ def check_command(
         title = next(
             (line for line in lines if line.strip() and not line.startswith("#")), ""
         )
-        if title.startswith(_GENERATED_SUBJECTS):
+        if title.startswith((*GENERATED_SUBJECTS, *AUTOSQUASH_SUBJECTS)):
             _report([Finding("ok", "title", f"skipped: {title}")], json_output, warn)
             return
     if title is not None:
@@ -528,7 +532,7 @@ def release_command(  # noqa: PLR0913
             help="Update the changelog and committed targets in the working tree.",
         ),
     ] = False,
-    pr: Annotated[
+    pull_request: Annotated[
         bool,
         typer.Option(
             "--pr",
@@ -560,7 +564,7 @@ def release_command(  # noqa: PLR0913
     """Plan a release; --pr opens its pull request; --tag and --publish ship it."""
     _choice(bump, _LEVELS, "--bump")
     _choice(pre, _PRE, "--pre")
-    if sum((write, pr, tag)) > 1 or (publish and (write or pr)):
+    if sum((write, pull_request, tag)) > 1 or (publish and (write or pull_request)):
         raise ConfigError("give one of --write, --pr or --tag (with --publish).")
     if dry_run and not publish:
         raise ConfigError("--dry-run goes with --publish.")
@@ -582,7 +586,7 @@ def release_command(  # noqa: PLR0913
             say=say,
         )
         return
-    if pr:
+    if pull_request:
         plan, request, opened = open_release_pr(
             config, version=version, bump=bump, pre=pre, package=package, post=post
         )
@@ -686,7 +690,7 @@ def _ship(  # noqa: PLR0913
 
 def _commit_change(config: Config, title: str) -> str:
     """Commit the staged changes with a checked title."""
-    repo = git.Repo.open(config.root)
+    repo = config.repo
     if repo is None:
         raise EnvironmentProblemError("--commit needs a git repository.")
     repo.git("commit", "-q", "-m", title)

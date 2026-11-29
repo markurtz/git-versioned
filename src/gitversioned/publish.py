@@ -49,13 +49,12 @@ from loguru import logger
 from gitversioned import environment
 from gitversioned.compat import tomllib
 from gitversioned.errors import CheckFailedError, EnvironmentProblemError
+from gitversioned.targets import PRIVATE_CLASSIFIER
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
 
 __all__ = ["Published", "publish", "registries", "semver_breaks"]
-
-_PRIVATE = "Private :: Do Not Upload"
 
 
 @dataclass
@@ -90,7 +89,9 @@ def _python_public(folder: Path) -> bool:
     except tomllib.TOMLDecodeError:
         return False
     project = data.get("project")
-    return isinstance(project, dict) and _PRIVATE not in project.get("classifiers", [])
+    return isinstance(project, dict) and PRIVATE_CLASSIFIER not in project.get(
+        "classifiers", []
+    )
 
 
 def _npm_manifest(folder: Path) -> dict[str, object] | None:
@@ -147,10 +148,10 @@ def _pypi(folder: Path, dry_run: bool) -> tuple[list[list[str]], list[Path]]:
     """Build the sdist and wheel, then upload them."""
     dist = folder / "dist"
     shutil.rmtree(dist, ignore_errors=True)
-    uv = shutil.which("uv") is not None
+    has_uv = shutil.which("uv") is not None
     build = (
         ["uv", "build", "--out-dir", "dist"]
-        if uv
+        if has_uv
         else [sys.executable, "-m", "build", "--outdir", "dist"]
     )
     commands = [build]
@@ -161,7 +162,7 @@ def _pypi(folder: Path, dry_run: bool) -> tuple[list[list[str]], list[Path]]:
         for path in (dist.glob(pattern) if dist.is_dir() else [])
     )
     names = [path.relative_to(folder).as_posix() for path in files]
-    if uv:
+    if has_uv:
         upload = ["uv", "publish", *(["--dry-run"] if dry_run else []), *names]
     elif dry_run:
         upload = [sys.executable, "-m", "twine", "check", *names]
