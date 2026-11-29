@@ -49,7 +49,7 @@ def main() -> int:
 
     # --8<-- [start:plan]
     try:
-        plan = plan_release(config, use_github=False)
+        plan = plan_release(config, use_forge=False)
     except NothingToReleaseError as error:
         print(f"release  none: {error}")
         return 1
