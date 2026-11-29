@@ -32,7 +32,7 @@ runs:
       with:
         subject-path: dist/*
     - name: Publish to PyPI
-      uses: docker://ghcr.io/pypa/gh-action-pypi-publish:v1.14.0
+      uses: docker://ghcr.io/pypa/gh-action-pypi-publish@sha256:72bce99a396e7ed0635f3fcc0f0a7052314a68c00c1999f5d0f9454b18cd2e40  # v1.14.0
       with:
         packages-dir: dist/
         user: __token__

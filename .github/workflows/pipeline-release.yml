@@ -59,6 +59,9 @@ on:
         description: "Release version tag (must match strict semver pattern vX.Y.Z)"
         required: true
         type: string
+concurrency:
+  group: "release-${{ inputs.version_tag || github.ref_name }}"
+  cancel-in-progress: false
 permissions:
   contents: write
   packages: write
@@ -76,6 +79,7 @@ jobs:
   init-gate:
     name: "Pipeline Initialization"
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: release
     outputs:
       has_changes: "true"
@@ -84,6 +88,7 @@ jobs:
       full_matrix: ${{ steps.parse.outputs.full_matrix }}
     steps:
       - name: Validate Trigger and Branch/Tag Constraints
+        timeout-minutes: 5
         shell: bash
         run: |
           REF="$GITHUB_REF_VAL"
@@ -118,11 +123,13 @@ jobs:
           echo "Release pipelines can only run on version tags (vX.Y.Z) or via manual workflow_dispatch on 'main' or 'releases/*' branches."
           exit 1
       - name: Checkout config
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           sparse-checkout: .github/pipeline-config.json
           sparse-checkout-cone-mode: false
       - name: Parse config
+        timeout-minutes: 5
         id: parse
         run: |
           echo "default_python=$(jq -r '.default_python' .github/pipeline-config.json)" >> "$GITHUB_OUTPUT"
@@ -134,17 +141,21 @@ jobs:
     name: "Project Quality"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Project Quality
+        timeout-minutes: 10
         uses: ./.github/actions/project/quality
         with:
           python-version: ${{ needs.init-gate.outputs.default_python }}
@@ -153,21 +164,25 @@ jobs:
     name: "Python Quality (Py ${{ matrix.python-version }})"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python-version: ${{ fromJSON(needs.init-gate.outputs.full_matrix) }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Python Quality
+        timeout-minutes: 10
         uses: ./.github/actions/python/quality
         with:
           python-version: ${{ matrix.python-version }}
@@ -176,17 +191,21 @@ jobs:
     name: "OCI Quality"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run OCI Quality
+        timeout-minutes: 10
         uses: ./.github/actions/oci/quality
         with:
           python-version: ${{ needs.init-gate.outputs.default_python }}
@@ -198,8 +217,10 @@ jobs:
       - python-quality
       - oci-quality
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Quality Gate Passed"
 
   # ── Stage 2: Functional Tests ──────────────────────────────────────────────
@@ -207,17 +228,21 @@ jobs:
     name: "Project Functional Tests"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Project Functional Tests
+        timeout-minutes: 15
         uses: ./.github/actions/project/tests
         with:
           test-type: "functional"
@@ -227,21 +252,25 @@ jobs:
     name: "Python Functional Tests (Py ${{ matrix.python-version }})"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ${{ fromJSON(needs.init-gate.outputs.full_matrix) }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Python Functional Tests
+        timeout-minutes: 15
         id: run-tests
         uses: ./.github/actions/python/tests
         with:
@@ -250,6 +279,7 @@ jobs:
           test-category: "regression"
           force-run: "true"
       - name: Upload Python Functional Coverage Report
+        timeout-minutes: 10
         if: steps.run-tests.outputs.coverage-reports != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -262,8 +292,10 @@ jobs:
       - project-functional-tests
       - python-functional-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Functional Gate Passed"
 
   # ── Stage 3: Integrity Checks ──────────────────────────────────────────────
@@ -271,17 +303,21 @@ jobs:
     name: "Project Link Checks"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Project Link Checks
+        timeout-minutes: 10
         uses: ./.github/actions/project/tests
         with:
           test-type: "link-checks"
@@ -292,8 +328,10 @@ jobs:
     needs:
       - project-link-checks
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Integrity Gate Passed"
 
   # ── Stage 4: Build ─────────────────────────────────────────────────────────
@@ -301,23 +339,28 @@ jobs:
     name: "Python Build"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Python Build
+        timeout-minutes: 10
         uses: ./.github/actions/python/build
         with:
           build-type: "release"
           force-run: "true"
           python-version: ${{ needs.init-gate.outputs.default_python }}
       - name: Upload Build Artifact
+        timeout-minutes: 10
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: build-artifact-release
@@ -327,17 +370,21 @@ jobs:
     name: "OCI Build"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run OCI Build
+        timeout-minutes: 25
         id: build
         uses: ./.github/actions/oci/build
         with:
@@ -345,6 +392,7 @@ jobs:
           force-run: "true"
           python-version: ${{ needs.init-gate.outputs.default_python }}
       - name: Upload OCI Image Tarball
+        timeout-minutes: 10
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: build-artifact-oci-release
@@ -356,8 +404,10 @@ jobs:
       - python-build
       - oci-build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Build Gate Passed"
 
   # ── Stage 5: E2E Tests ─────────────────────────────────────────────────────
@@ -367,17 +417,21 @@ jobs:
       - init-gate
       - build-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Run Project E2E Tests
+        timeout-minutes: 25
         uses: ./.github/actions/project/tests
         with:
           test-type: "e2e"
@@ -389,26 +443,31 @@ jobs:
       - init-gate
       - build-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         python-version: ${{ fromJSON(needs.init-gate.outputs.full_matrix) }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Download Build Artifact
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: build-artifact-release
           path: dist/
       - name: Run Python E2E Tests
+        timeout-minutes: 25
         id: run-tests
         uses: ./.github/actions/python/tests
         with:
@@ -417,6 +476,7 @@ jobs:
           test-category: "regression"
           force-run: "true"
       - name: Upload Python E2E Coverage Report
+        timeout-minutes: 10
         if: steps.run-tests.outputs.coverage-reports != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -429,21 +489,26 @@ jobs:
       - init-gate
       - build-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Download OCI Image Tarball
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: build-artifact-oci-release
       - name: Run OCI E2E Tests
+        timeout-minutes: 25
         uses: ./.github/actions/oci/tests
         with:
           image-tar: "gitversioned-latest.tar"
@@ -456,8 +521,10 @@ jobs:
       - python-e2e-tests
       - oci-e2e-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "E2E Gate Passed"
 
   # ── Stage 6: Release Gate (Approval) ───────────────────────────────────────
@@ -469,11 +536,13 @@ jobs:
       - functional-gate
       - e2e-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: release
     outputs:
       default_python: ${{ needs.init-gate.outputs.default_python }}
     steps:
       - name: Approve Release
+        timeout-minutes: 5
         run: echo "Release approved and gating checks passed"
 
   # ── Stage 7: Tagging (only for workflow_dispatch on branches) ──────────────
@@ -482,16 +551,19 @@ jobs:
     needs:
       - release-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
       default_python: ${{ needs.release-gate.outputs.default_python }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Tag and Push Release Tag
+        timeout-minutes: 5
         if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
         uses: ./.github/actions/utility/tag-release
         with:
@@ -503,6 +575,7 @@ jobs:
     needs:
       - tag-release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
@@ -511,20 +584,24 @@ jobs:
       default_python: ${{ needs.tag-release.outputs.default_python }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Download All Built Wheels
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: build-artifact-release
           path: dist/
       - name: Publish Python Package
+        timeout-minutes: 15
         uses: ./.github/actions/python/publish
         with:
           create-release: "true"
@@ -534,23 +611,28 @@ jobs:
     needs:
       - publish-python
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       packages: write
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Download OCI Image Tarball
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: build-artifact-oci-release
       - name: Publish OCI Image
+        timeout-minutes: 25
         uses: ./.github/actions/oci/publish
         with:
           image-tar: "gitversioned-latest.tar"
@@ -561,19 +643,23 @@ jobs:
     needs:
       - publish-python
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Inject local release tag
+        timeout-minutes: 10
         if: github.event.inputs.version_tag != ''
         run: |-
           git tag -d "$VERSION_TAG" 2>/dev/null || true
           git tag "$VERSION_TAG"
       - name: Download Python test coverage
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: coverage-*-3.10
@@ -581,6 +667,7 @@ jobs:
           merge-multiple: true
         continue-on-error: true
       - name: Run Project Docs Builder
+        timeout-minutes: 15
         uses: ./.github/actions/project/docs
         with:
           version-name: ${{ github.event.inputs.version_tag || github.ref_name }}

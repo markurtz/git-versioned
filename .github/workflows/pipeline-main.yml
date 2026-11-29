@@ -60,6 +60,7 @@ jobs:
   init-gate:
     name: "Pipeline Initialization"
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       has_changes: "true"
       default_python: ${{ steps.parse.outputs.default_python }}
@@ -67,11 +68,13 @@ jobs:
       full_matrix: ${{ steps.parse.outputs.full_matrix }}
     steps:
       - name: Checkout config
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           sparse-checkout: .github/pipeline-config.json
           sparse-checkout-cone-mode: false
       - name: Parse config
+        timeout-minutes: 5
         id: parse
         run: |
           echo "default_python=$(jq -r '.default_python' .github/pipeline-config.json)" >> "$GITHUB_OUTPUT"
@@ -83,12 +86,15 @@ jobs:
     name: "Project Quality"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Project Quality
+        timeout-minutes: 10
         uses: ./.github/actions/project/quality
         with:
           python-version: ${{ needs.init-gate.outputs.default_python }}
@@ -97,16 +103,19 @@ jobs:
     name: "Python Quality (Py ${{ matrix.python-version }})"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python-version: ${{ fromJSON(needs.init-gate.outputs.quick_matrix) }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Python Quality
+        timeout-minutes: 10
         uses: ./.github/actions/python/quality
         with:
           python-version: ${{ matrix.python-version }}
@@ -115,12 +124,15 @@ jobs:
     name: "OCI Quality"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run OCI Quality
+        timeout-minutes: 10
         uses: ./.github/actions/oci/quality
         with:
           python-version: ${{ needs.init-gate.outputs.default_python }}
@@ -132,8 +144,10 @@ jobs:
       - python-quality
       - oci-quality
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Quality Gate Passed"
 
   # ── Stage 2: Functional Tests ──────────────────────────────────────────────
@@ -141,12 +155,15 @@ jobs:
     name: "Project Functional Tests"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Project Functional Tests
+        timeout-minutes: 15
         uses: ./.github/actions/project/tests
         with:
           test-type: "functional"
@@ -156,16 +173,19 @@ jobs:
     name: "Python Functional Tests (Py ${{ matrix.python-version }})"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ${{ fromJSON(needs.init-gate.outputs.quick_matrix) }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Python Functional Tests
+        timeout-minutes: 15
         id: run-tests
         uses: ./.github/actions/python/tests
         with:
@@ -174,6 +194,7 @@ jobs:
           test-category: "smoke"
           force-run: "true"
       - name: Upload Python Functional Coverage Report
+        timeout-minutes: 10
         if: steps.run-tests.outputs.coverage-reports != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -186,8 +207,10 @@ jobs:
       - project-functional-tests
       - python-functional-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Functional Gate Passed"
 
   # ── Stage 3: Integrity Checks ──────────────────────────────────────────────
@@ -195,12 +218,15 @@ jobs:
     name: "Project Link Checks"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Project Link Checks
+        timeout-minutes: 10
         uses: ./.github/actions/project/tests
         with:
           test-type: "link-checks"
@@ -211,8 +237,10 @@ jobs:
     needs:
       - project-link-checks
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Integrity Gate Passed"
 
   # ── Stage 4: Build ─────────────────────────────────────────────────────────
@@ -220,18 +248,22 @@ jobs:
     name: "Python Build"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Python Build
+        timeout-minutes: 10
         uses: ./.github/actions/python/build
         with:
           build-type: "dev"
           force-run: "true"
           python-version: ${{ needs.init-gate.outputs.default_python }}
       - name: Upload Build Artifact
+        timeout-minutes: 10
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: build-artifact-main
@@ -241,12 +273,15 @@ jobs:
     name: "OCI Build"
     needs: init-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run OCI Build
+        timeout-minutes: 25
         id: build
         uses: ./.github/actions/oci/build
         with:
@@ -254,6 +289,7 @@ jobs:
           force-run: "true"
           python-version: ${{ needs.init-gate.outputs.default_python }}
       - name: Upload OCI Image Tarball
+        timeout-minutes: 10
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: build-artifact-oci
@@ -265,8 +301,10 @@ jobs:
       - python-build
       - oci-build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "Build Gate Passed"
 
   # ── Stage 5: E2E Tests ─────────────────────────────────────────────────────
@@ -276,12 +314,15 @@ jobs:
       - init-gate
       - build-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Run Project E2E Tests
+        timeout-minutes: 25
         uses: ./.github/actions/project/tests
         with:
           test-type: "e2e"
@@ -293,21 +334,25 @@ jobs:
       - init-gate
       - build-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         python-version: ${{ fromJSON(needs.init-gate.outputs.quick_matrix) }}
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Download Build Artifact
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: build-artifact-main
           path: dist/
       - name: Run Python E2E Tests
+        timeout-minutes: 25
         id: run-tests
         uses: ./.github/actions/python/tests
         with:
@@ -316,6 +361,7 @@ jobs:
           test-category: "smoke"
           force-run: "true"
       - name: Upload Python E2E Coverage Report
+        timeout-minutes: 10
         if: steps.run-tests.outputs.coverage-reports != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -328,16 +374,20 @@ jobs:
       - init-gate
       - build-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Download OCI Image Tarball
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: build-artifact-oci
       - name: Run OCI E2E Tests
+        timeout-minutes: 25
         uses: ./.github/actions/oci/tests
         with:
           image-tar: "gitversioned-latest.tar"
@@ -350,8 +400,10 @@ jobs:
       - python-e2e-tests
       - oci-e2e-tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Success
+        timeout-minutes: 5
         run: echo "E2E Gate Passed"
 
   # ── Stage 6: Docs ──────────────────────────────────────────────────────────
@@ -364,17 +416,21 @@ jobs:
       - e2e-gate
     if: always() && needs.init-gate.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
       - name: Checkout repository
+        timeout-minutes: 5
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
       - name: Get short SHA
+        timeout-minutes: 10
         id: vars
         run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
       - name: Download Python test coverage
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: coverage-*-3.10
@@ -382,6 +438,7 @@ jobs:
           merge-multiple: true
         continue-on-error: true
       - name: Run Project Docs Builder
+        timeout-minutes: 15
         uses: ./.github/actions/project/docs
         with:
           version-name: "main-${{ steps.vars.outputs.short_sha }}"
