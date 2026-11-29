@@ -53,7 +53,7 @@ def main() -> int:
     except NothingToReleaseError as error:
         print(f"release  none: {error}")
         return 1
-    print(f"release  {plan.version.semver()} as {plan.tag} ({plan.level})")
+    print(f"release  {plan.version.semver()} as {plan.tag} ({plan.level_note})")
     print(plan.section, end="")
     # --8<-- [end:plan]
     assert plan.tag == "v0.8.1"

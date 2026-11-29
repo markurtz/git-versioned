@@ -48,7 +48,7 @@ tag       v0.8.1
    `Config`.
 1. `resolve(config)` returns a `Resolved`: the version, its type and source, the
    tag, the distance and the commit.
-1. `stamp(config, resolved, dry_run=True)` returns one `Change` per target
+1. `stamp(config, resolved, dry_run=True)` returns one `Stamped` per target
    without writing; without `dry_run` it writes them.
 1. `plan_release(config)` returns a `ReleasePlan`, or raises
    `NothingToReleaseError` when nothing is releasable.
