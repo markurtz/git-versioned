@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-import os
+import json
 import subprocess
 from pathlib import Path
 
@@ -25,36 +25,6 @@ import pytest
 from tests import fake_gh
 from tests.conftest import RepoBuilder
 from tests.e2e.test_version_stories import CARGO, PACKAGE_JSON
-
-
-@pytest.fixture
-def remote(repo: RepoBuilder, tmp_path: Path) -> Path:
-    """Give the repository a bare ``origin`` on disk and push ``main`` to it."""
-    bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
-    repo.git("remote", "add", "origin", str(bare))
-    repo.git("push", "-q", "origin", "main")
-    return bare
-
-
-@pytest.fixture
-def gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Install the fake GitHub CLI and return its state file."""
-    state = tmp_path / "gh-state.json"
-    folder = fake_gh.install(tmp_path / "bin", state)
-    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_GH_STATE", str(state))
-    return state
-
-
-@pytest.fixture
-def no_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the GitHub CLI look signed out."""
-    state = tmp_path / "gh-state.json"
-    folder = fake_gh.install(tmp_path / "bin", state)
-    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_GH_STATE", str(state))
-    monkeypatch.setenv("FAKE_GH_SIGNED_OUT", "1")
 
 
 def seed(repo: RepoBuilder) -> None:
@@ -76,8 +46,8 @@ class TestS7Check:
     @pytest.mark.smoke
     def test_title(self, repo: RepoBuilder) -> None:
         """A valid title passes; an unconventional one fails with the expected form."""
-        ok = repo.run("check", "feat(cli): add explain")
-        assert (ok.code, ok.out.strip()) == (0, "ok")
+        passed = repo.run("check", "feat(cli): add explain")
+        assert (passed.code, passed.out.strip()) == (0, "ok")
         bad = repo.run("check", "added explain")
         assert bad.code == 1
         assert "type(scope): subject" in bad.err
@@ -269,7 +239,7 @@ class TestS8S10S11ReleasePrAndTag:
 
     @pytest.mark.smoke
     def test_open_then_update_pr(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """--pr pushes one release commit and opens, then updates, the pull request."""
         seed(repo)
@@ -279,7 +249,7 @@ class TestS8S10S11ReleasePrAndTag:
         assert "pr        #57 opened" in result.out
         assert repo.git("branch", "--show-current") == "main"
         assert repo.git("status", "--porcelain") == ""
-        pulls = fake_gh.read_state(gh)["pulls"]
+        pulls = fake_gh.read_state(github_cli)["pulls"]
         assert pulls["57"]["title"] == "release: v1.3.0"
         assert (pulls["57"]["head"], pulls["57"]["base"]) == ("release/next", "main")
         assert "add explain" in pulls["57"]["body"]
@@ -303,7 +273,7 @@ class TestS8S10S11ReleasePrAndTag:
         repo.commit("fix(web): another (#44)")
         again = repo.run("release", "--pr")
         assert "pr        #57 updated" in again.out
-        assert "another" in fake_gh.read_state(gh)["pulls"]["57"]["body"]
+        assert "another" in fake_gh.read_state(github_cli)["pulls"]["57"]["body"]
         count = subprocess.run(
             ["git", "rev-list", "--count", "main..release/next"],
             cwd=repo.path,
@@ -315,25 +285,28 @@ class TestS8S10S11ReleasePrAndTag:
 
     @pytest.mark.sanity
     def test_rc_label_makes_a_release_candidate(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """The release:rc label on the open pull request turns it into an rc."""
         seed(repo)
         repo.run("release", "--pr")
-        state = fake_gh.read_state(gh)
+        state = fake_gh.read_state(github_cli)
         state["pulls"]["57"]["labels"].append({"name": "release:rc"})
-        gh.write_text(__import__("json").dumps(state), encoding="utf-8")
+        github_cli.write_text(json.dumps(state), encoding="utf-8")
         result = repo.run("release", "--pr")
         assert "release   1.3.0rc1" in result.out
-        assert fake_gh.read_state(gh)["pulls"]["57"]["title"] == "release: v1.3.0-rc.1"
+        assert (
+            fake_gh.read_state(github_cli)["pulls"]["57"]["title"]
+            == "release: v1.3.0-rc.1"
+        )
 
     @pytest.mark.sanity
     def test_pr_titles_bodies_and_labels(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """Pull request titles, Changelog blocks and bump labels shape the release."""
         seed(repo)
-        state = fake_gh.read_state(gh)
+        state = fake_gh.read_state(github_cli)
         state["pulls"]["41"] = {
             "number": 41,
             "title": "feat(cli): add the explain flag",
@@ -342,7 +315,7 @@ class TestS8S10S11ReleasePrAndTag:
             "labels": [{"name": "release:major"}],
             "url": "",
         }
-        gh.write_text(__import__("json").dumps(state), encoding="utf-8")
+        github_cli.write_text(json.dumps(state), encoding="utf-8")
         result = repo.run("release")
         assert "release   2.0.0  (major, from label" in result.out
         assert "- **cli**: `--explain` on version (#41)" in result.out
@@ -350,7 +323,9 @@ class TestS8S10S11ReleasePrAndTag:
         assert "add explain (#41)" not in result.out
 
     @pytest.mark.smoke
-    def test_tag_after_merge(self, repo: RepoBuilder, remote: Path, gh: Path) -> None:
+    def test_tag_after_merge(
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
+    ) -> None:
         """--tag tags the merged release commit and pushes the tag."""
         seed(repo)
         repo.run("release", "--write")
@@ -369,7 +344,7 @@ class TestS8S10S11ReleasePrAndTag:
 
     @pytest.mark.sanity
     def test_tag_by_hand_and_refusals(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """A manual tag needs a VERSION, must be new and must be newer."""
         seed(repo)
@@ -382,7 +357,7 @@ class TestS8S10S11ReleasePrAndTag:
 
     @pytest.mark.sanity
     def test_annotated_tag_carries_changelog(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """With annotated = true the tag message is the changelog section."""
         seed(repo)
@@ -397,7 +372,11 @@ class TestS8S10S11ReleasePrAndTag:
 
     @pytest.mark.sanity
     def test_pr_needs_gh_and_clean_tree(
-        self, repo: RepoBuilder, remote: Path, gh: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        repo: RepoBuilder,
+        remote: Path,
+        github_cli: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """--pr refuses a dirty tree, and exits 3 when gh is signed out."""
         seed(repo)

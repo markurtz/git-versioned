@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Story tests for the defects found in the 0.4.0 peer review, grouped by story."""
+"""Story tests for builds after a pre-release, package builds and release guards."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ import pytest
 from packaging.version import Version as Pep440
 
 from tests.conftest import RepoBuilder
-from tests.e2e.test_check_release_stories import gh, no_gh, remote  # noqa: F401
 
 WORKSPACE = """[workspace]
 resolver = "2"
@@ -203,7 +202,7 @@ class TestS1PackageBuilds:
             assert '"2.0.0"' in archive.read("acme/version.py").decode()
 
 
-@pytest.mark.usefixtures("remote", "gh")
+@pytest.mark.usefixtures("remote", "github_cli")
 class TestS8ReleasePrGuards:
     """S8 and S10: the release pull request is only cut from the release branch."""
 

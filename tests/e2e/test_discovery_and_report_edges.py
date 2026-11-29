@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Story tests for the gaps the runnable examples exposed, grouped by story."""
+"""Story tests for nightly builds, discovery edges, reports and build dates."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import RepoBuilder
-from tests.e2e.test_check_release_stories import no_gh  # noqa: F401
 
 HATCH = """[build-system]
 requires = ["hatchling", "gitversioned>=0.4"]

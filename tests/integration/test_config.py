@@ -214,7 +214,9 @@ class TestDiscoverySkips:
         )
         targets = discover(load_config(tmp_path))
         assert len(targets) == 2
-        assert not next(t for t in targets if "examples" in t.path.parts).commit
+        assert not next(
+            item for item in targets if "examples" in item.path.parts
+        ).commit
 
 
 class TestPackages:

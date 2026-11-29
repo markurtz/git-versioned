@@ -18,8 +18,6 @@ templates, post releases, bump rules, change files, changelog styles, forges,
 maintenance branches, API checks, publishing and the GitHub Action.
 """
 
-# ruff: noqa: F811 (the shared fixtures are imported, then requested by name)
-
 from __future__ import annotations
 
 import os
@@ -32,7 +30,6 @@ import pytest
 
 from tests import fake_gh
 from tests.conftest import RepoBuilder
-from tests.e2e.test_check_release_stories import gh, no_gh, remote  # noqa: F401
 from tests.fake_forge import TOKEN, FakeForge
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -331,7 +328,9 @@ class TestC28C30Forges:
     """C28 and C30: forge releases, GitLab merge requests and Gitea pull requests."""
 
     @pytest.mark.smoke
-    def test_github_release(self, repo: RepoBuilder, remote: Path, gh: Path) -> None:
+    def test_github_release(
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
+    ) -> None:
         """forge_release = true creates the GitHub release with the section."""
         config(repo, "forge_release = true\n")
         repo.tag("v1.0.0")
@@ -344,7 +343,7 @@ class TestC28C30Forges:
         assert (
             "release   https://github.com/acme/acme/releases/tag/v1.1.0" in result.out
         )
-        made = fake_gh.read_state(gh)["releases"]["v1.1.0"]
+        made = fake_gh.read_state(github_cli)["releases"]["v1.1.0"]
         assert "new thing" in made["notes"]
         assert made["draft"] is False
 
@@ -401,7 +400,7 @@ class TestC33MaintenanceBranches:
 
     @pytest.mark.smoke
     def test_backport_pr_and_tag(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """On 1.x after 2.0.0, the release PR targets 1.x and 1.4.1 is tagged."""
         config(repo, 'branches = ["*.x"]\n')
@@ -414,7 +413,7 @@ class TestC33MaintenanceBranches:
         repo.git("push", "-q", "origin", "1.x")
         result = repo.run("release", "--pr")
         assert result.code == 0, result.err
-        pull = fake_gh.read_state(gh)["pulls"]["57"]
+        pull = fake_gh.read_state(github_cli)["pulls"]["57"]
         assert (pull["head"], pull["base"]) == ("release/next-1.x", "1.x")
         assert pull["title"] == "release: v1.4.1"
         repo.git("merge", "-q", "--ff-only", "release/next-1.x")
@@ -438,7 +437,7 @@ class TestC33MaintenanceBranches:
 
     @pytest.mark.regression
     def test_other_branches_still_refused(
-        self, repo: RepoBuilder, remote: Path, gh: Path
+        self, repo: RepoBuilder, remote: Path, github_cli: Path
     ) -> None:
         """A branch outside `branches` still cannot open the release PR."""
         config(repo, 'branches = ["*.x"]\n')

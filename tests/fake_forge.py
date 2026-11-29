@@ -192,19 +192,21 @@ class FakeForge:
             found = [item for item in self.pulls.values() if item["state"] == "open"]
             return 200, found[first : first + size]
         if rest == "labels" and method == "GET":
-            labels = [{"id": i, "name": n} for n, i in self.labels.items()]
+            labels = [
+                {"id": number, "name": name} for name, number in self.labels.items()
+            ]
             return 200, labels[first : first + size]
         if rest == "labels" and method == "POST":
             self.labels[body["name"]] = len(self.labels) + 1
             return 201, {"id": self.labels[body["name"]], "name": body["name"]}
         if rest == "pulls" and method == "POST":
             number = max([*self.pulls, 56]) + 1
-            names = {i: n for n, i in self.labels.items()}
+            names = {number: name for name, number in self.labels.items()}
             self.pulls[number] = {
                 "number": number,
                 "title": body["title"],
                 "body": body["body"],
-                "labels": [{"name": names[i]} for i in body.get("labels", [])],
+                "labels": [{"name": names[key]} for key in body.get("labels", [])],
                 "head": {"ref": body["head"]},
                 "base": {"ref": body["base"]},
                 "state": "open",
