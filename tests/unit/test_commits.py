@@ -30,7 +30,7 @@ from gitversioned.git import Commit
 from gitversioned.model import Version
 
 
-def _plan(*subjects: str):  # noqa: ANN202
+def _plan(*subjects: str):
     return plan_bump(
         [Commit(str(index), subject) for index, subject in enumerate(subjects)]
     )

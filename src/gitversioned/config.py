@@ -34,6 +34,7 @@ import configparser
 import difflib
 import json
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -78,6 +79,10 @@ DEFAULT_TYPES: Annotated[tuple[str, ...], "Commit types the template allows"] = 
     "deprecate",
     "release",
 )
+
+_FUNCTION_SOURCE: Annotated[
+    re.Pattern[str], "A version source that names a function"
+] = re.compile(r"python:[^:]+:[^:]+")
 
 BumpBase = Literal["patch", "minor", "major", "next"]
 Registry = Literal["pypi", "crates", "npm"]
@@ -313,7 +318,7 @@ class Config(BaseModel):
                 "`version` must be auto, branch, commit, file:PATH, "
                 f"python:MODULE:FUNCTION or a version, not {source!r}"
             )
-        if source.startswith("python:") and source.count(":") != 2:  # noqa: PLR2004
+        if source.startswith("python:") and not _FUNCTION_SOURCE.fullmatch(source):
             raise ValueError(
                 f"`version` {source!r} must name a function: python:MODULE:FUNCTION"
             )

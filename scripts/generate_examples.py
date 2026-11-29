@@ -222,9 +222,9 @@ def _use_cases(cases: list[dict]) -> str:
 def _formatted(text: str) -> str:
     """Format Markdown the way the project lint does, when mdformat is installed."""
     try:
-        from importlib.metadata import entry_points  # noqa: PLC0415
+        from importlib.metadata import entry_points
 
-        import mdformat  # noqa: PLC0415
+        import mdformat
     except ImportError:
         return text
     extensions = [

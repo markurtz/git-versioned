@@ -44,7 +44,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_args
+from typing import TYPE_CHECKING, Annotated, cast, get_args
 
 from gitversioned.commits import ChangeCommit
 from gitversioned.environment import build_time
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 __all__ = ["Change", "change_commits", "read_changes", "write_change"]
 
 _FRONT_RE = re.compile(r"\A---[ \t]*\n(?P<front>.*?)\n---[ \t]*\n(?P<body>.*)\Z", re.S)
+_SLUG_LENGTH: Annotated[int, "Longest slug in a change file name"] = 40
 _KEYS = ("type", "scope", "bump", "breaking", "package")
 _BUMPS = get_args(LevelName)
 
@@ -189,7 +190,7 @@ def change_commits(config: Config, path_scope: str | None = None) -> list[Change
     ]
 
 
-def write_change(  # noqa: PLR0913
+def write_change(
     config: Config,
     *,
     type_: str,
@@ -216,10 +217,10 @@ def write_change(  # noqa: PLR0913
     words = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-").split("-")
     slug = ""
     for word in words:
-        if slug and len(slug) + len(word) >= 40:  # noqa: PLR2004
+        if slug and len(slug) + len(word) >= _SLUG_LENGTH:
             break
         slug = f"{slug}-{word}" if slug else word
-    slug = slug[:40] or "change"
+    slug = slug[:_SLUG_LENGTH] or "change"
     stem = f"{build_time().strftime('%Y%m%d')}-{slug}"
     path = folder / f"{stem}.md"
     number = 2

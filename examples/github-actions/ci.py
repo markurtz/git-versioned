@@ -139,7 +139,7 @@ def run_action(step: dict, event: dict[str, str], env: dict[str, str]) -> int:
         "INPUT_VERSION": inputs.get("version", ""),
     }
     script = Path(env["GITVERSIONED_ACTION_PATH"]) / "action" / "run.sh"
-    code = subprocess.run(["bash", str(script)], env=run_env, check=False).returncode  # noqa: S603, S607
+    code = subprocess.run(["bash", str(script)], env=run_env, check=False).returncode
     if output.is_file():
         for line in output.read_text(encoding="utf-8").splitlines():
             if line.startswith("version="):
@@ -186,7 +186,7 @@ def main() -> int:
             script = PIPX + expand(step["run"], event)
             code = subprocess.run(
                 ["bash", "-e", "-c", script], env=env, check=False
-            ).returncode  # noqa: S603, S607
+            ).returncode
             for line in github_env.read_text(encoding="utf-8").splitlines():
                 print(f"  env {line}")
             github_env.write_text("", encoding="utf-8")

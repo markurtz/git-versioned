@@ -364,7 +364,7 @@ def _migrations(entries: list[Entry], links: _Links) -> list[str]:
     return [f"### {MIGRATIONS}", "", *(_bullet(entry, links) for entry in chosen), ""]
 
 
-def render_section(  # noqa: PLR0913
+def render_section(
     version: Version,
     entries: list[Entry],
     *,

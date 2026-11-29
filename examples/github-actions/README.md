@@ -103,7 +103,7 @@ $ python ci.py .github/workflows/release.yml --event github.event.head_commit.me
 job tag
   uses actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2: skipped
   step Tag the release commit
-tag       v1.1.0 at 4e80535, pushed
+tag       v1.1.0 at a9902d5, pushed
   step Build
 beam-1.1.0-py3-none-any.whl
 beam-1.1.0.tar.gz
@@ -193,9 +193,9 @@ files     CHANGELOG.md
 
 Wrote CHANGELOG.md.
   step Tag it
-tag       v2.0.0 at bbfd5db, pushed
+tag       v2.0.0 at ca9b34c, pushed
 $ git log --oneline -1 origin/main && git ls-remote --tags origin v2.0.0 | sed 's/^[0-9a-f]*\t//'
-bbfd5db release: v2.0.0
+ca9b34c release: v2.0.0
 refs/tags/v2.0.0
 ```
 

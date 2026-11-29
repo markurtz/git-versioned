@@ -33,6 +33,11 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
+try:
+    import maturin
+except ImportError:  # only a project built with maturin has it
+    maturin = None
+
 from gitversioned.config import load_config
 from gitversioned.editors import read_exact, write_exact
 from gitversioned.plugins import build_package
@@ -79,9 +84,11 @@ def stamped(root: Path | None = None) -> Generator[str]:
 
 
 def _maturin() -> Any:
-    """Import maturin lazily so the module loads without it."""
-    import maturin  # noqa: PLC0415
-
+    if maturin is None:
+        raise ImportError(
+            "the gitversioned.plugins.maturin backend needs maturin: add it to "
+            "[build-system] requires."
+        )
     return maturin
 
 

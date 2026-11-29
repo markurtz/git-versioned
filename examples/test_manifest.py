@@ -28,7 +28,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from conftest import EXAMPLES, load_manifest, parse_transcript  # noqa: E402
+from conftest import EXAMPLES, load_manifest, parse_transcript
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -123,7 +123,7 @@ class TestGenerated:
     def test_indexes_are_current(self) -> None:
         """scripts/generate_examples.py --check passes."""
         script = EXAMPLES.parent / "scripts" / "generate_examples.py"
-        result = subprocess.run(  # noqa: S603
+        result = subprocess.run(
             [sys.executable, str(script), "--check"],
             capture_output=True,
             text=True,

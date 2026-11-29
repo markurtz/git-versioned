@@ -233,7 +233,7 @@ def _overrides(
     return None, None, "commits"
 
 
-def _level_text(  # noqa: PLR0913
+def _level_text(
     resolved: Resolved,
     plan: BumpPlan,
     *,
@@ -318,15 +318,16 @@ def _semver_plan(
     return replace(plan, level="major"), True
 
 
-def _post_version(finals: dict[str, Version], last_final: str | None) -> str:
+def _post_version(finals: dict[str, Version]) -> str:
     """The next post release of the latest final release."""
+    last_final = latest_tag(finals)
     if last_final is None:
         raise CheckFailedError("a post release needs an earlier final release.")
     latest = finals[last_final]
     return replace(latest, post=(latest.post or 0) + 1).pep440()
 
 
-def plan_release(  # noqa: PLR0913, PLR0914
+def plan_release(
     config: Config,
     *,
     version: str | None = None,
@@ -358,27 +359,16 @@ def plan_release(  # noqa: PLR0913, PLR0914
     template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
     forge = forges.current(config)
-
-    merged = repo.tags_merged()
-    tags = release_tags(template, list(merged))
-    finals = {name: found for name, found in tags.items() if found.is_final}
-    last_final = latest_tag(finals)
-    scope_path = (config.root / scope) if scope else None
-    excluded = [] if scope_path else config.own_tag_folders()
-    since_final = repo.commits(
-        merged[last_final] if last_final else None, path=scope_path, exclude=excluded
-    )
+    finals, since_final = _since_last_final(config, repo, template, scope)
     changes = change_commits(config, scope)
     requests = _pull_requests(forge if use_forge else None, since_final)
-    if post:
-        version = _post_version(finals, last_final)
     # Labels on every pull request since the last final release count, so a
     # final release after a candidate still sees them.
     explicit, chosen, source = _overrides(
-        version, bump, _label_bump(since_final, requests)
+        _post_version(finals) if post else version,
+        bump,
+        _label_bump(since_final, requests),
     )
-    if post:
-        source = "--post"
     bump_plan, broke = _semver_plan(config, resolved.plan, resolved.base, resolved.tag)
     target = next_version(
         resolved.base,
@@ -394,10 +384,8 @@ def plan_release(  # noqa: PLR0913, PLR0914
             f"{target.pep440()} is not newer than {resolved.tag} "
             f"({resolved.base.pep440()})."
         )
-    branch = _current_branch(repo)
-    maintained = maintenance_branch(config, branch) and branch != config.branch
-    if maintained and branch:
-        _check_line(branch, target)
+    maintained = _maintained_branch(config, repo, target)
+    name = tag_name(template, target)
     style = replace(
         Style.from_config(config),
         pr_path=forge.pr_path,
@@ -410,26 +398,26 @@ def plan_release(  # noqa: PLR0913, PLR0914
         ),
         entries_from_commits([*changes, *since_final], requests, style),
     )
-    day = environment.build_time().strftime("%Y-%m-%d")
-    name = tag_name(template, target)
-    prefix = f"release({package})" if package else "release"
-    why = "cargo semver-checks" if broke else "commits"
-    level = _level_text(
-        resolved, bump_plan, explicit=explicit, bump=chosen, source=source, why=why
-    )
     release_branch = f"{RELEASE_BRANCH}-{package}" if package else RELEASE_BRANCH
-    if maintained and branch:
-        release_branch += "-" + re.sub(r"[^A-Za-z0-9._-]+", "-", branch)
-    consumed = [commit.path for commit in changes if commit.path]
+    if maintained:
+        release_branch += "-" + re.sub(r"[^A-Za-z0-9._-]+", "-", maintained)
+    consumed = [commit.path for commit in changes]
     return ReleasePlan(
         version=target,
         previous=resolved.base,
         tag=name,
-        level_note=level,
+        level_note=_level_text(
+            resolved,
+            bump_plan,
+            explicit=explicit,
+            bump=chosen,
+            source="--post" if post else source,
+            why="cargo semver-checks" if broke else "commits",
+        ),
         section=render_section(
             target,
             entries,
-            day=day,
+            day=environment.build_time().strftime("%Y-%m-%d"),
             repo_url=forge.web,
             style=style,
             tag=name,
@@ -439,11 +427,36 @@ def plan_release(  # noqa: PLR0913, PLR0914
         entries=entries,
         bump=bump_plan,
         package=package,
-        title=f"{prefix}: {name}",
+        title=f"{f'release({package})' if package else 'release'}: {name}",
         branch=release_branch,
-        base=branch if maintained and branch else config.branch,
+        base=maintained or config.branch,
         consumed=consumed,
     )
+
+
+def _since_last_final(
+    config: Config, repo: git.Repo, template: str, scope: str | None
+) -> tuple[dict[str, Version], list[git.Commit]]:
+    """Return the final release tags and the commits since the latest of them."""
+    merged = repo.tags_merged()
+    tags = release_tags(template, list(merged))
+    finals = {name: found for name, found in tags.items() if found.is_final}
+    last_final = latest_tag(finals)
+    scope_path = (config.root / scope) if scope else None
+    return finals, repo.commits(
+        merged[last_final] if last_final else None,
+        path=scope_path,
+        exclude=[] if scope_path else config.own_tag_folders(),
+    )
+
+
+def _maintained_branch(config: Config, repo: git.Repo, target: Version) -> str | None:
+    """Name the maintenance branch being released from, after checking its line."""
+    branch = _current_branch(repo)
+    if not branch or branch == config.branch or not maintenance_branch(config, branch):
+        return None
+    _check_line(branch, target)
+    return branch
 
 
 def _changelog_text(config: Config, package: str | None) -> str:

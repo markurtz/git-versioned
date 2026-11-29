@@ -36,7 +36,7 @@ from typing import Any
 
 __all__ = ["TOKEN", "FakeForge", "main"]
 
-TOKEN = "test-token"  # noqa: S105
+TOKEN = "test-token"
 
 
 @dataclass
@@ -133,9 +133,7 @@ class FakeForge:
         self._save()
         return answer
 
-    def _gitlab(  # noqa: PLR0911
-        self, method: str, path: str, body: Any
-    ) -> tuple[int, Any]:
+    def _gitlab(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         url = urllib.parse.urlsplit(path)
         query = dict(urllib.parse.parse_qsl(url.query))
         match = re.match(

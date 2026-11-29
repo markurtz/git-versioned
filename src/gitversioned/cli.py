@@ -63,9 +63,11 @@ from gitversioned.errors import (
     GitVersionedError,
     NothingToReleaseError,
 )
+from gitversioned.forges import PullRequest
 from gitversioned.logging import configure_logging
 from gitversioned.model import BuildType, Level, Standard, Version
 from gitversioned.release import (
+    ReleasePlan,
     changelog_path,
     forge_release,
     open_release_pr,
@@ -502,7 +504,7 @@ def check_command(
 
 @app.command("release")
 @_command
-def release_command(  # noqa: PLR0913
+def release_command(
     version: Annotated[
         str | None,
         typer.Argument(help="Release exactly this version.", metavar="[VERSION]"),
@@ -587,33 +589,10 @@ def release_command(  # noqa: PLR0913
         )
         return
     if pull_request:
-        plan, request, opened = open_release_pr(
+        opened = open_release_pr(
             config, version=version, bump=bump, pre=pre, package=package, post=post
         )
-        if json_output:
-            _emit(
-                {
-                    "stage": "pr",
-                    "version": plan.version.pep440(),
-                    "tag": plan.tag,
-                    "branch": plan.branch,
-                    "base": plan.base,
-                    "title": plan.title,
-                    "files": plan.files,
-                    "pr": {
-                        "number": request.number,
-                        "url": request.url,
-                        "opened": opened,
-                    },
-                }
-            )
-        say(f"release   {plan.version.pep440()}")
-        say(f"branch    {plan.branch}  (rebuilt from {plan.base})")
-        say(f"commit    {plan.title}")
-        say(
-            f"pr        #{request.number} "
-            f"{'opened' if opened else 'updated'}  {request.url}"
-        )
+        _report_pull_request(*opened, json_output, say)
         return
     plan = plan_release(
         config, version=version, bump=bump, pre=pre, package=package, post=post
@@ -647,7 +626,39 @@ def release_command(  # noqa: PLR0913
         say("Nothing changed. Run with --write, --pr or --tag.")
 
 
-def _ship(  # noqa: PLR0913
+def _report_pull_request(
+    plan: ReleasePlan,
+    request: PullRequest,
+    opened: bool,
+    json_output: bool,
+    say: Callable[[str], None],
+) -> None:
+    """Print what ``release --pr`` did."""
+    if json_output:
+        _emit(
+            {
+                "stage": "pr",
+                "version": plan.version.pep440(),
+                "tag": plan.tag,
+                "branch": plan.branch,
+                "base": plan.base,
+                "title": plan.title,
+                "files": plan.files,
+                "pr": {
+                    "number": request.number,
+                    "url": request.url,
+                    "opened": opened,
+                },
+            }
+        )
+    say(f"release   {plan.version.pep440()}")
+    say(f"branch    {plan.branch}  (rebuilt from {plan.base})")
+    say(f"commit    {plan.title}")
+    done = "opened" if opened else "updated"
+    say(f"pr        #{request.number} {done}  {request.url}")
+
+
+def _ship(
     config: Config,
     version: str | None,
     package: str | None,
@@ -724,7 +735,7 @@ def _ask(
 
 @app.command("new")
 @_command
-def new_command(  # noqa: PLR0913
+def new_command(
     message: Annotated[
         str | None,
         typer.Argument(help="What changed, for the changelog.", metavar="[MESSAGE]"),

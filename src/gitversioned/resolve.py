@@ -35,6 +35,7 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from typing import Literal
 
 from loguru import logger
 
@@ -194,7 +195,7 @@ def _problem(message: str, warnings: list[str]) -> None:
 def _shape(
     config: Config,
     resolved: Resolved,
-    build_type: BuildType,
+    build_type: Literal["dev", "nightly"],
     base_is_release: bool,
 ) -> Version:
     """Turn the base into a development or nightly version."""
@@ -214,7 +215,7 @@ def _shape(
     stamp = resolved.date if config.date == "commit" and resolved.date else None
     stamp = stamp or environment.build_time()
     number = int(stamp.strftime("%Y%m%d"))
-    template = config.formats.get(build_type)  # type: ignore[call-overload]
+    template = config.formats.get(build_type)
     if template:
         return _formatted(
             template,
@@ -237,7 +238,7 @@ def _shape(
     return replace(target, dev=number, local=local)
 
 
-def _formatted(  # noqa: PLR0913
+def _formatted(
     template: str,
     resolved: Resolved,
     *,
@@ -429,7 +430,7 @@ def _function_version(config: Config, spec: str) -> tuple[str, str, str]:
         # nosemgrep: non-literal-import
         module = importlib.import_module(module_name)
         value = getattr(module, function_name)()
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         raise ConfigError(f"version function {spec} failed: {error}") from error
     finally:
         if added:
@@ -440,7 +441,7 @@ def _function_version(config: Config, spec: str) -> tuple[str, str, str]:
     return text, "function", f"version {text} from {spec}()"
 
 
-def _resolve_with_git(  # noqa: PLR0913
+def _resolve_with_git(
     config: Config,
     *,
     repo: git.Repo,

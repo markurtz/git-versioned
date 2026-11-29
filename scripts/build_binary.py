@@ -70,7 +70,7 @@ def build(out_dir: Path = OUT_DIR, *, check: bool = True) -> Path:
     :raises subprocess.CalledProcessError: If the build or the check fails.
     """
     try:
-        import PyInstaller  # noqa: F401, PLC0415
+        import PyInstaller  # noqa: F401
     except ImportError as error:
         raise SystemExit(
             "[ERROR] PyInstaller is not installed. Run: pip install pyinstaller"
@@ -78,7 +78,7 @@ def build(out_dir: Path = OUT_DIR, *, check: bool = True) -> Path:
     name = binary_name()
     work = ROOT / "build" / "pyinstaller"
     stem = name.removesuffix(".exe")
-    subprocess.run(  # noqa: S603
+    subprocess.run(
         [
             sys.executable,
             "-m",
@@ -109,7 +109,7 @@ def build(out_dir: Path = OUT_DIR, *, check: bool = True) -> Path:
     )
     binary = out_dir / name
     if check:
-        subprocess.run([str(binary), "--version"], check=True)  # noqa: S603
+        subprocess.run([str(binary), "--version"], check=True)
     print(f"[INFO] Built {binary}")
     return binary
 

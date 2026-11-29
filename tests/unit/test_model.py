@@ -88,7 +88,7 @@ class TestVersion:
     @pytest.mark.regression
     def test_semver_is_valid(self) -> None:
         """Nightly and dev versions follow the SemVer grammar."""
-        import re  # noqa: PLC0415
+        import re
 
         grammar = re.compile(
             r"^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"

@@ -56,8 +56,8 @@ else:  # pragma: no cover
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tests import fake_gh  # noqa: E402
-from tests.fake_forge import TOKEN, FakeForge  # noqa: E402
+from tests import fake_gh
+from tests.fake_forge import TOKEN, FakeForge
 
 __all__ = [
     "EXAMPLES",
@@ -232,8 +232,8 @@ def _start_forges(
 def _run(
     command: Command, work: Path, env: dict[str, str], timeout: int
 ) -> tuple[int, list[str]]:
-    result = subprocess.run(  # noqa: S603
-        ["bash", "-o", "pipefail", "-c", command.text],  # noqa: S607
+    result = subprocess.run(
+        ["bash", "-o", "pipefail", "-c", command.text],
         cwd=work,
         env=env,
         stdout=subprocess.PIPE,
@@ -270,7 +270,7 @@ def pytest_collect_file(
 class TranscriptFile(pytest.File):
     """An example README, collected as one test."""
 
-    def collect(self):  # noqa: ANN201
+    def collect(self):
         """Yield the README's single transcript test."""
         topic = self.path.parent.name
         entry = load_manifest()["example"][topic]
@@ -282,7 +282,7 @@ class TranscriptFile(pytest.File):
 class TranscriptItem(pytest.Item):
     """Runs a README's commands in order and compares their output."""
 
-    def __init__(self, *, entry: dict, **kwargs) -> None:  # noqa: ANN003
+    def __init__(self, *, entry: dict, **kwargs) -> None:
         super().__init__(**kwargs)
         self.entry = entry
 
@@ -304,7 +304,7 @@ class TranscriptItem(pytest.Item):
             for forge in forges:
                 forge.stop()
 
-    def _run_all(  # noqa: PLR0913
+    def _run_all(
         self,
         readme: Path,
         text: str,
@@ -330,7 +330,7 @@ class TranscriptItem(pytest.Item):
                 text = text[: command.start] + body + text[command.end :]
             readme.write_text(text, encoding="utf-8")
 
-    def repr_failure(self, excinfo, style=None):  # noqa: ANN001, ANN201, ARG002
+    def repr_failure(self, excinfo, style=None):  # noqa: ARG002
         """Show the command, the expected and the actual output."""
         if isinstance(excinfo.value, TranscriptError):
             error = excinfo.value
@@ -345,7 +345,7 @@ class TranscriptItem(pytest.Item):
             )
         return super().repr_failure(excinfo)
 
-    def reportinfo(self):  # noqa: ANN201
+    def reportinfo(self):
         """Name the README in reports."""
         return self.path, 0, self.name
 
