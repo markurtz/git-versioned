@@ -19,10 +19,10 @@ hashes and dates.
 $ git init -q && git add -A && git commit -qm "feat: first version" && git tag v0.8.0
 $ echo "x = 1" > src/apidemo/parse.py && git add -A && git commit -qm "fix(core): parse empty input"
 $ python main.py
-version  0.8.1.dev20261125+70c4d2b (dev, from tag)
-semver   0.8.1-dev.20261125+70c4d2b
-tag      v0.8.0, 1 commit(s) since, sha 70c4d2b
-stamp    src/apidemo/version.py -> 0.8.1.dev20261125+70c4d2b (commit=False)
+version  0.8.1.dev20261125+a73e095 (dev, from tag)
+semver   0.8.1-dev.20261125+a73e095
+tag      v0.8.0, 1 commit(s) since, sha a73e095
+stamp    src/apidemo/version.py -> 0.8.1.dev20261125+a73e095 (commit=False)
 release  0.8.1 as v0.8.1 (patch, from commits, from 0.8.0)
 ## [0.8.1] - 2026-11-25
 
@@ -35,7 +35,7 @@ The same answers from the command line:
 
 ```console
 $ gitversioned version && gitversioned release | sed -n '1,2p'
-0.8.1.dev20261125+70c4d2b
+0.8.1.dev20261125+a73e095
 release   0.8.1  (patch, from commits, from 0.8.0)
 tag       v0.8.1
 ```
