@@ -31,59 +31,33 @@ Example:
 from __future__ import annotations
 
 import importlib
-import os
 import re
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from pathlib import Path
-from typing import Literal, cast, get_args
 
 from loguru import logger
 
-from gitversioned import git
+from gitversioned import environment, git
 from gitversioned.changes import change_commits
 from gitversioned.commits import BumpPlan, next_version, plan_bump
-from gitversioned.config import ENV_PREFIX, Config
+from gitversioned.config import Config
 from gitversioned.errors import (
     ConfigError,
     EnvironmentProblemError,
     NothingToReleaseError,
 )
-from gitversioned.model import Version
+from gitversioned.model import BuildType, Version
 from gitversioned.targets import all_targets, only_version_changed
 
 __all__ = [
-    "BuildType",
     "Resolved",
-    "env_build_type",
     "latest_tag",
     "match_tag",
-    "own_tag_folders",
     "release_tags",
     "resolve",
     "tag_name",
 ]
-
-BuildType = Literal["release", "dev", "nightly"]
-
-
-def env_build_type() -> BuildType | None:
-    """
-    Read the ``GITVERSIONED__TYPE`` override, which build plugins honour too.
-
-    :return: ``release``, ``dev`` or ``nightly``, or ``None`` when unset.
-    :raises ConfigError: When the variable holds another value.
-    """
-    value = os.environ.get(f"{ENV_PREFIX}TYPE", "").strip().lower()
-    if not value:
-        return None
-    if value not in get_args(BuildType):
-        raise ConfigError(
-            f"{ENV_PREFIX}TYPE must be release, dev or nightly, not {value!r}."
-        )
-    return cast("BuildType", value)
-
 
 _SHORT_SHA = 7
 
@@ -212,22 +186,9 @@ def latest_tag(tags: dict[str, Version]) -> str | None:
     return max(tags, key=lambda name: tags[name].sort_key(), default=None)
 
 
-def own_tag_folders(config: Config) -> list[Path]:
-    """
-    List the folders of packages that carry their own tags.
-
-    Commits that only touch these folders belong to the package's releases, not
-    to the repository's.
-
-    :param config: The loaded configuration.
-    :return: Absolute package folders.
-    """
-    return config.own_tag_folders()
-
-
 def _problem(message: str, warnings: list[str]) -> None:
     """Fail in CI, warn elsewhere."""
-    if git.is_ci():
+    if environment.is_ci():
         raise EnvironmentProblemError(message)
     logger.warning(message)
     warnings.append(message)
@@ -254,7 +215,7 @@ def _shape(
     else:
         target = base.bump(rule)
     stamp = resolved.date if config.date == "commit" and resolved.date else None
-    stamp = stamp or git.build_time()
+    stamp = stamp or environment.build_time()
     number = int(stamp.strftime("%Y%m%d"))
     template = config.formats.get(build_type)  # type: ignore[call-overload]
     if template:
@@ -361,7 +322,7 @@ def resolve(
     :return: The resolved version and how it was reached.
     :raises EnvironmentProblemError: In CI, when no trustworthy version exists.
     """
-    build_type = build_type or env_build_type()
+    build_type = build_type or environment.build_type_override()
     template = tag_template or config.tag
     source, note = "pin", ""
     pinned = pin
@@ -440,11 +401,7 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
     if setting in ("branch", "commit"):
         repo = git.Repo.open(config.root)
         if setting == "branch":
-            text = (
-                (repo.branch() if repo else None)
-                or os.environ.get("GITHUB_HEAD_REF", "")
-                or os.environ.get("GITHUB_REF_NAME", "")
-            )
+            text = (repo.branch() if repo else None) or environment.ci_branch()
         else:
             text = repo.subject() if repo else ""
         found = _SOURCE_VERSION_RE.search(text or "")
@@ -513,7 +470,7 @@ def _resolve_with_git(  # noqa: PLR0913
         branch=repo.branch(),
     )
     scope = (config.root / path_scope) if path_scope else None
-    excluded = [] if scope else own_tag_folders(config)
+    excluded = [] if scope else config.own_tag_folders()
     since: str | None = None
     best = latest_tag(tags)
     if best is not None:

@@ -32,7 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from gitversioned import forges, git
+from gitversioned import environment, forges, git
 from gitversioned.changelog import read_section
 from gitversioned.changes import read_changes
 from gitversioned.commits import parse_subject
@@ -258,7 +258,7 @@ def _changelog_finding(config: Config, changelog: str, version: Version) -> Find
 
 def _check_git(config: Config, repo: git.Repo | None) -> Finding:
     """Report whether git history can give a trustworthy version."""
-    severity: Status = "fail" if git.is_ci() else "warn"
+    severity: Status = "fail" if environment.is_ci() else "warn"
     if repo is None or repo.head() is None:
         has_other = (
             config.version != "auto"
@@ -353,17 +353,11 @@ def _check_forge(config: Config) -> Finding:
     """Report whether the forge (GitHub, GitLab or Gitea) is usable."""
     forge = forges.current(config)
     if forge.available():
-        detail = "gh is signed in" if forge.name == "github" else "token is set"
-        return Finding("ok", forge.name, detail)
-    missing = {
-        "github": "gh is missing or not signed in",
-        "gitlab": "GITLAB_TOKEN is not set",
-        "gitea": "GITEA_TOKEN is not set",
-    }[forge.name]
+        return Finding("ok", forge.name, forge.ready)
     return Finding(
         "warn",
         forge.name,
-        f"{missing}: release --pr, {forge.title} releases and pull "
+        f"{forge.missing}: release --pr, {forge.title} releases and pull "
         "request titles in the changelog are unavailable.",
     )
 

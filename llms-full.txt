@@ -719,8 +719,8 @@ from gitversioned.commits import (
     pr_number,
 )
 from gitversioned.errors import ConfigError
+from gitversioned.forges import PullRequest
 from gitversioned.git import Commit
-from gitversioned.github import PullRequest
 from gitversioned.model import Version
 
 if TYPE_CHECKING:
@@ -800,12 +800,16 @@ class Style:
     :param sections: Heading per commit type; ``False`` hides the type.
     :param template: A ``string.Template`` for the whole section, or ``None``.
     :param pr_path: Path segment of a pull request's web address on the forge.
+    :param pr_sign: Sign the forge writes before a pull request number.
+    :param compare_path: Path segment of a comparison between two tags.
     """
 
     layout: str = "kind"
     sections: dict[str, str | bool] = field(default_factory=dict)
     template: str | None = None
     pr_path: str = "pull"
+    pr_sign: str = "#"
+    compare_path: str = "compare"
 
     @classmethod
     def from_config(cls, config: Config) -> Style:
@@ -1049,14 +1053,12 @@ def render_section(  # noqa: PLR0913
     :return: Markdown ending in a newline.
     """
     style = style or Style()
-    sign = "!" if "merge_requests" in style.pr_path else "#"
-    links = (f"{repo_url}/{style.pr_path}" if repo_url else None, sign)
+    links = (f"{repo_url}/{style.pr_path}" if repo_url else None, style.pr_sign)
     body = _body(entries, style, links)
     migrations = _migrations(entries, links)
     if style.template is not None:
         compare = (
-            f"{repo_url}/{'-/' if style.pr_path.startswith('-/') else ''}"
-            f"compare/{previous}...{tag}"
+            f"{repo_url}/{style.compare_path}/{previous}...{tag}"
             if repo_url and previous and tag
             else ""
         )
@@ -1256,10 +1258,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast, get_args
 
+from gitversioned.commits import ChangeCommit
+from gitversioned.environment import build_time
 from gitversioned.errors import ConfigError
-from gitversioned.git import Commit, build_time
+from gitversioned.model import LevelName
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
@@ -1268,7 +1272,7 @@ __all__ = ["Change", "change_commits", "read_changes", "write_change"]
 
 _FRONT_RE = re.compile(r"\A---[ \t]*\n(?P<front>.*?)\n---[ \t]*\n(?P<body>.*)\Z", re.S)
 _KEYS = ("type", "scope", "bump", "breaking", "package")
-_BUMPS = ("major", "minor", "patch", "none")
+_BUMPS = get_args(LevelName)
 
 
 @dataclass(frozen=True)
@@ -1289,7 +1293,7 @@ class Change:
     type: str
     scope: str | None
     text: str
-    bump: str | None = None
+    bump: LevelName | None = None
     breaking: bool = False
     package: str | None = None
 
@@ -1330,12 +1334,13 @@ def _parse(path: Path, relative: str) -> Change:
     bump = data.get("bump") or None
     if bump is not None and bump not in _BUMPS:
         raise ConfigError(f"{relative}: bump must be one of {', '.join(_BUMPS)}.")
+    level = cast("LevelName | None", bump)
     return Change(
         path=relative,
         type=data["type"].lower(),
         scope=data.get("scope") or None,
         text=body,
-        bump=bump,
+        bump=level,
         breaking=data.get("breaking", "").lower() in ("true", "yes", "1"),
         package=data.get("package") or None,
     )
@@ -1374,7 +1379,7 @@ def read_changes(config: Config, package: str | None = None) -> list[Change]:
     return found
 
 
-def change_commits(config: Config, path_scope: str | None = None) -> list[Commit]:
+def change_commits(config: Config, path_scope: str | None = None) -> list[ChangeCommit]:
     """
     Turn change files into commit-like entries for the bump rules and changelog.
 
@@ -1391,7 +1396,9 @@ def change_commits(config: Config, path_scope: str | None = None) -> list[Commit
         None,
     )
     return [
-        Commit(sha="", subject=change.subject, level=change.bump, path=change.path)
+        ChangeCommit(
+            sha="", subject=change.subject, level=change.bump, path=change.path
+        )
         for change in read_changes(config, package)
     ]
 
@@ -1466,7 +1473,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from gitversioned import forges, git
+from gitversioned import environment, forges, git
 from gitversioned.changelog import read_section
 from gitversioned.changes import read_changes
 from gitversioned.commits import parse_subject
@@ -1692,7 +1699,7 @@ def _changelog_finding(config: Config, changelog: str, version: Version) -> Find
 
 def _check_git(config: Config, repo: git.Repo | None) -> Finding:
     """Report whether git history can give a trustworthy version."""
-    severity: Status = "fail" if git.is_ci() else "warn"
+    severity: Status = "fail" if environment.is_ci() else "warn"
     if repo is None or repo.head() is None:
         has_other = (
             config.version != "auto"
@@ -1787,17 +1794,11 @@ def _check_forge(config: Config) -> Finding:
     """Report whether the forge (GitHub, GitLab or Gitea) is usable."""
     forge = forges.current(config)
     if forge.available():
-        detail = "gh is signed in" if forge.name == "github" else "token is set"
-        return Finding("ok", forge.name, detail)
-    missing = {
-        "github": "gh is missing or not signed in",
-        "gitlab": "GITLAB_TOKEN is not set",
-        "gitea": "GITEA_TOKEN is not set",
-    }[forge.name]
+        return Finding("ok", forge.name, forge.ready)
     return Finding(
         "warn",
         forge.name,
-        f"{missing}: release --pr, {forge.title} releases and pull "
+        f"{forge.missing}: release --pr, {forge.title} releases and pull "
         "request titles in the changelog are unavailable.",
     )
 
@@ -1874,7 +1875,7 @@ from typing import Annotated, Any, cast, get_args
 
 import typer
 
-from gitversioned import __version__, git
+from gitversioned import __version__, environment, git
 from gitversioned.changes import write_change
 from gitversioned.checks import (
     Finding,
@@ -1884,7 +1885,7 @@ from gitversioned.checks import (
     check_title,
     worst_exit_code,
 )
-from gitversioned.commits import env_bump, level_text, next_version
+from gitversioned.commits import level_text, next_version
 from gitversioned.config import Config, load_config
 from gitversioned.errors import (
     ConfigError,
@@ -1893,18 +1894,17 @@ from gitversioned.errors import (
     NothingToReleaseError,
 )
 from gitversioned.logging import configure_logging
-from gitversioned.model import Level, Standard, Version
+from gitversioned.model import BuildType, Level, Standard, Version
 from gitversioned.release import (
     changelog_path,
     forge_release,
     open_release_pr,
-    package_context,
     plan_release,
     publish_release,
     tag_release,
     write_release,
 )
-from gitversioned.resolve import BuildType, Resolved, resolve
+from gitversioned.resolve import Resolved, resolve
 from gitversioned.scaffold import scaffold
 from gitversioned.targets import Change, stamp
 
@@ -2028,7 +2028,7 @@ def _next(
     config: Config, resolved: Resolved, bump: str | None, pre: str | None
 ) -> Version:
     """Compute the next release version for the ``version --next`` path."""
-    override = bump or env_bump()
+    override = bump or environment.bump_override()
     explicit = override if override and override not in _LEVELS else None
     return next_version(
         resolved.base,
@@ -2147,7 +2147,7 @@ def version_command(
     if dry_run and not write:
         raise ConfigError("--dry-run needs --write.")
     config = load_config(root)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(
         config,
         pin=version,
@@ -2322,7 +2322,7 @@ def check_command(
     elif commits is not None:
         findings = check_commits(config, commits)
     elif tag is not None:
-        template, _scope = package_context(config, package)
+        template, _scope = config.tag_and_scope(package)
         findings = check_tag(
             config, tag, template=template, changelog=changelog_path(config, package)
         )
@@ -2689,22 +2689,20 @@ Example:
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
 
 from gitversioned.errors import ConfigError, NothingToReleaseError
 from gitversioned.git import Commit
-from gitversioned.model import Level, Version
+from gitversioned.model import Level, LevelName, Version
 
 __all__ = [
     "LEVEL_RANK",
     "NO_RELEASE_TYPES",
     "BumpPlan",
+    "ChangeCommit",
     "ParsedCommit",
-    "env_bump",
     "level_of",
     "level_text",
     "next_version",
@@ -2714,7 +2712,7 @@ __all__ = [
 ]
 
 NO_RELEASE_TYPES: frozenset[str] = frozenset({"chore", "ci", "test", "release"})
-LEVEL_RANK: dict[str, int] = {"patch": 1, "minor": 2, "major": 3}
+LEVEL_RANK: dict[Level, int] = {"patch": 1, "minor": 2, "major": 3}
 
 _SUBJECT_RE = re.compile(
     r"^(?P<type>[A-Za-z][A-Za-z0-9-]*)"
@@ -2745,6 +2743,23 @@ class ParsedCommit:
     subject: str
     pr: int | None = None
     sha: str | None = None
+
+
+@dataclass(frozen=True)
+class ChangeCommit(Commit):
+    """
+    A change file, shaped like a commit for the bump rules and the changelog.
+
+    :param sha: Always empty: a change file is not a commit.
+    :param subject: The change as a Conventional Commit subject.
+    :param body: Always empty.
+    :param level: A bump level that replaces the one the subject gives, set by
+        the file's ``bump``; ``none`` asks for no release.
+    :param path: The change file, relative to the project root.
+    """
+
+    level: LevelName | None = None
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -2804,7 +2819,7 @@ def pr_number(subject: str) -> int | None:
 def level_of(
     parsed: ParsedCommit | None,
     subject: str = "",
-    levels: Mapping[str, str] | None = None,
+    levels: Mapping[str, LevelName] | None = None,
 ) -> Level | None:
     """
     Decide the level one commit asks for.
@@ -2821,7 +2836,7 @@ def level_of(
         return "major"
     chosen = (levels or {}).get(parsed.type)
     if chosen is not None:
-        return None if chosen == "none" else cast("Level", chosen)
+        return None if chosen == "none" else chosen
     if parsed.type == "feat":
         return "minor"
     if parsed.type in NO_RELEASE_TYPES:
@@ -2830,8 +2845,8 @@ def level_of(
 
 
 def plan_bump(
-    commits: list[Commit],
-    levels: Mapping[str, str] | None = None,
+    commits: Sequence[Commit],
+    levels: Mapping[str, LevelName] | None = None,
     *,
     shift: bool = True,
 ) -> BumpPlan:
@@ -2847,8 +2862,8 @@ def plan_bump(
     reasons: list[tuple[Level | None, Commit]] = []
     best: Level | None = None
     for commit in commits:
-        if commit.level is not None:
-            level = None if commit.level == "none" else cast("Level", commit.level)
+        if isinstance(commit, ChangeCommit) and commit.level is not None:
+            level = None if commit.level == "none" else commit.level
         else:
             level = level_of(
                 parse_subject(commit.subject, commit.body), commit.subject, levels
@@ -2859,7 +2874,7 @@ def plan_bump(
     return BumpPlan(level=best, reasons=tuple(reasons), shift=shift)
 
 
-def level_text(level: str, current: Version | None, *, shift: bool = True) -> str:
+def level_text(level: Level, current: Version | None, *, shift: bool = True) -> str:
     """
     Name a commit-derived level, noting the shift below 1.0.
 
@@ -2873,18 +2888,11 @@ def level_text(level: str, current: Version | None, *, shift: bool = True) -> st
     return f"{level}, a {_shift(level, current, shift=shift)} below 1.0.0"
 
 
-def _shift(level: str, current: Version, *, shift: bool = True) -> str:
+def _shift(level: Level, current: Version, *, shift: bool = True) -> Level:
     """Shift a commit-derived level down by one for a version below 1.0."""
     if current.major > 0 or not shift:
         return level
-    return {"major": "minor", "minor": "patch", "patch": "patch"}[level]
-
-
-def env_bump() -> str | None:
-    """
-    :return: The ``GITVERSIONED__BUMP`` override, a level or a version, if set.
-    """
-    return os.environ.get("GITVERSIONED__BUMP", "").strip() or None
+    return "minor" if level == "major" else "patch"
 
 
 def next_version(
@@ -3025,12 +3033,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from gitversioned import git
 from gitversioned.compat import tomllib
+from gitversioned.environment import ENV_PREFIX, NON_SETTING_OVERRIDES
 from gitversioned.errors import ConfigError
-from gitversioned.model import Version
+from gitversioned.model import LevelName, Version
 
 __all__ = [
     "DEFAULT_TYPES",
-    "ENV_PREFIX",
     "Config",
     "PackageConfig",
     "TargetConfig",
@@ -3039,7 +3047,6 @@ __all__ = [
     "load_config",
 ]
 
-ENV_PREFIX: Annotated[str, "Prefix of every environment override"] = "GITVERSIONED__"
 DEFAULT_TYPES: Annotated[tuple[str, ...], "Commit types the template allows"] = (
     "feat",
     "fix",
@@ -3056,7 +3063,6 @@ DEFAULT_TYPES: Annotated[tuple[str, ...], "Commit types the template allows"] = 
 )
 
 BumpBase = Literal["patch", "minor", "major", "next"]
-LevelName = Literal["major", "minor", "patch", "none"]
 Registry = Literal["pypi", "crates", "npm"]
 
 
@@ -3213,6 +3219,22 @@ class Config(BaseModel):
                 f"{', '.join(self.packages) or 'none configured'}."
             )
         return self.packages[name]
+
+    def tag_and_scope(self, package: str | None) -> tuple[str, str | None]:
+        """
+        Work out the tag template and commit scope for the repository or a package.
+
+        A package with its own ``tag`` is versioned from the commits in its own
+        folder; any other package follows the repository.
+
+        :param package: Package name from ``[packages]``, or ``None``.
+        :returns: The tag template and the folder whose commits count.
+        :raises ConfigError: If the package is unknown.
+        """
+        item = self.package(package) if package is not None else None
+        if item is None or item.tag is None:
+            return self.tag, None
+        return item.tag, item.path
 
     def own_tag_folders(self) -> list[Path]:
         """
@@ -3452,7 +3474,7 @@ def load_config(
         if not name.startswith(ENV_PREFIX):
             continue
         key = name[len(ENV_PREFIX) :].lower()
-        if key in ("bump", "type"):
+        if key in NON_SETTING_OVERRIDES:
             continue
         if key not in valid:
             # The environment is shared with other tools and older gitversioned
@@ -3759,6 +3781,156 @@ def write_exact(path: Path, text: str) -> None:
         handle.write(text)
 ```
 
+## File: src/gitversioned/environment.py
+
+```python
+"""
+What gitversioned reads from its environment, and the one way it runs tools.
+
+Everything that depends on environment variables lives here: the ``CI`` switch,
+the reproducible build time, the branch a CI system checked out and the two
+overrides that are not settings (``GITVERSIONED__BUMP`` and
+``GITVERSIONED__TYPE``). :func:`run` is the only place a subprocess is started,
+and it never invokes a shell.
+
+Example:
+::
+    from pathlib import Path
+
+    from gitversioned.environment import build_time, is_ci, run
+
+    print(is_ci(), build_time().date())
+    done = run(["git", "status", "--short"], Path.cwd())
+    print(done.stdout if done else "git is not installed")
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Annotated, cast, get_args
+
+from loguru import logger
+
+from gitversioned.errors import ConfigError
+from gitversioned.model import BuildType
+
+__all__ = [
+    "ENV_PREFIX",
+    "NON_SETTING_OVERRIDES",
+    "build_time",
+    "build_type_override",
+    "bump_override",
+    "ci_branch",
+    "is_ci",
+    "run",
+]
+
+ENV_PREFIX: Annotated[str, "Prefix of every environment override"] = "GITVERSIONED__"
+NON_SETTING_OVERRIDES: Annotated[
+    tuple[str, ...], "Overrides that steer one run and are not settings"
+] = ("bump", "type")
+
+_CI_BRANCH_VARIABLES: Annotated[
+    tuple[str, ...], "Where CI systems name the branch of a detached checkout"
+] = ("GITHUB_HEAD_REF", "GITHUB_REF_NAME", "CI_COMMIT_REF_NAME")
+
+
+def is_ci() -> bool:
+    """
+    Tell whether a CI system is running the command.
+
+    :returns: True when the ``CI`` variable is set to anything but a false value.
+    """
+    return os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
+
+
+def build_time() -> datetime:
+    """
+    Give the time of this build, for build dates and release dates.
+
+    ``SOURCE_DATE_EPOCH`` (https://reproducible-builds.org/specs/source-date-epoch/)
+    fixes it, so a rebuild of the same source gives the same version and changelog.
+
+    :returns: The current time in UTC, or the time ``SOURCE_DATE_EPOCH`` names.
+    """
+    epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if epoch.isdigit():
+        return datetime.fromtimestamp(int(epoch), tz=timezone.utc)
+    return datetime.now(tz=timezone.utc)
+
+
+def ci_branch() -> str | None:
+    """
+    Name the branch a CI system checked out, for a detached ``HEAD``.
+
+    GitHub Actions, Gitea Actions and GitLab CI are read, in that order.
+
+    :returns: The branch name, or ``None`` when no CI variable names one.
+    """
+    found = (os.environ.get(name, "").strip() for name in _CI_BRANCH_VARIABLES)
+    return next((name for name in found if name), None)
+
+
+def bump_override() -> str | None:
+    """
+    Read the ``GITVERSIONED__BUMP`` override.
+
+    :returns: A level or a version, or ``None`` when unset.
+    """
+    return os.environ.get(f"{ENV_PREFIX}BUMP", "").strip() or None
+
+
+def build_type_override() -> BuildType | None:
+    """
+    Read the ``GITVERSIONED__TYPE`` override, which build plugins honour too.
+
+    :returns: ``release``, ``dev`` or ``nightly``, or ``None`` when unset.
+    :raises ConfigError: When the variable holds another value.
+    """
+    value = os.environ.get(f"{ENV_PREFIX}TYPE", "").strip().lower()
+    if not value:
+        return None
+    if value not in get_args(BuildType):
+        raise ConfigError(
+            f"{ENV_PREFIX}TYPE must be release, dev or nightly, not {value!r}."
+        )
+    return cast("BuildType", value)
+
+
+def run(
+    command: list[str], cwd: Path, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str] | None:
+    """
+    Run a tool without a shell and capture its output.
+
+    A failing command is not an error here: callers read ``returncode`` and
+    decide what a failure means for them.
+
+    :param command: The tool's name and its arguments.
+    :param cwd: Folder to run in.
+    :param env: Variables added to the current environment.
+    :returns: The finished process, or ``None`` when the tool is not installed.
+    """
+    tool = shutil.which(command[0])
+    if tool is None:
+        return None
+    logger.debug("run {}", " ".join(command))
+    return subprocess.run(  # noqa: S603
+        [tool, *command[1:]],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, **env} if env else None,
+    )
+```
+
 ## File: src/gitversioned/errors.py
 
 ```python
@@ -3829,6 +4001,9 @@ with ``GITHUB_REPOSITORY`` (Gitea Actions) fill in when the remote does not.
 The ``forge`` setting picks one; ``auto`` reads the ``origin`` remote's host and
 the CI environment.
 
+Nothing here is needed to resolve, stamp or check a version. Each caller
+degrades or fails with a clear message when the forge cannot be used.
+
 Example:
 ::
     from gitversioned.config import load_config
@@ -3836,7 +4011,7 @@ Example:
 
     forge = current(load_config())
     if forge.available():
-        print(forge.name, forge.find_open("release/next"))
+        print(forge.title, forge.find_open("release/next"))
 """
 
 from __future__ import annotations
@@ -3848,39 +4023,55 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
 from loguru import logger
 
-from gitversioned import git, github
+from gitversioned import environment, git
 from gitversioned.errors import EnvironmentProblemError
-from gitversioned.github import PullRequest
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
 
 __all__ = ["Forge", "GitHub", "GitLab", "Gitea", "PullRequest", "current", "remote"]
 
-_REMOTE_RE = re.compile(
-    r"^(?:(?P<scheme>https?)://(?:[^@/]+@)?|git@|ssh://(?:[^@/]+@)?)"
-    r"(?P<host>[^/:]+)(?::\d+)?[/:](?P<path>.+?)(?:\.git)?/?$"
+_REMOTE_RE: Annotated[re.Pattern[str], "An origin remote: scheme, host and path"] = (
+    re.compile(
+        r"^(?:(?P<scheme>https?)://(?:[^@/]+@)?|git@|ssh://(?:[^@/]+@)?)"
+        r"(?P<host>[^/:]+)(?::\d+)?[/:](?P<path>.+?)(?:\.git)?/?$"
+    )
+)
+_GITEA_HOSTS: Annotated[tuple[str, ...], "Host name parts that mean Gitea"] = (
+    "gitea",
+    "forgejo",
+    "codeberg",
+)
+_PAGE_SIZE: Annotated[int, "Items asked for per page of a REST listing"] = 50
+_PULL_REQUEST_FIELDS: Annotated[str, "Fields read from gh's JSON"] = (
+    "number,title,body,labels,url"
 )
 
 
-def remote(repo: git.Repo | None) -> tuple[str, str, str] | None:
+@dataclass(frozen=True)
+class PullRequest:
     """
-    Read the ``origin`` remote.
+    The parts of a pull request gitversioned reads.
 
-    :param repo: The repository.
-    :return: The scheme, host and ``owner/name`` path, or ``None``.
+    :param number: Pull request number.
+    :param title: Title.
+    :param body: Description.
+    :param labels: Label names.
+    :param url: Web address.
     """
-    url = repo.git("remote", "get-url", "origin", check=False) if repo else None
-    match = _REMOTE_RE.match((url or "").strip())
-    if match is None:
-        return None
-    return match["scheme"] or "https", match["host"], match["path"]
+
+    number: int
+    title: str
+    body: str
+    labels: tuple[str, ...]
+    url: str = ""
 
 
 @dataclass
@@ -3889,28 +4080,93 @@ class Forge(ABC):
     One forge: pull requests, labels and releases.
 
     :param root: Project root.
-    :param name: ``github``, ``gitlab`` or ``gitea``.
     :param web: Web address of the repository, if known.
-    :param pr_path: Path segment of a pull request's address.
-    :param cli: What has to be set up, for error messages.
+    :cvar name: ``github``, ``gitlab`` or ``gitea``.
+    :cvar title: The name as it is written: GitHub, GitLab or Gitea.
+    :cvar pr_path: Path segment of a pull request's address.
+    :cvar pr_sign: Sign written before a pull request number.
+    :cvar compare_path: Path segment of a comparison between two tags.
+    :cvar needs: What has to be set up, for error messages.
+    :cvar ready: What is set up when the forge is available.
+    :cvar missing: What is not set up when it is not.
     """
 
-    root: Path
-    name: str = "github"
-    web: str | None = None
-    pr_path: str = "pull"
-    cli: str = "the GitHub CLI `gh`, signed in (GH_TOKEN in CI)"
+    name: ClassVar[str]
+    title: ClassVar[str]
+    pr_path: ClassVar[str]
+    pr_sign: ClassVar[str] = "#"
+    compare_path: ClassVar[str] = "compare"
+    needs: ClassVar[str]
+    ready: ClassVar[str] = "token is set"
+    missing: ClassVar[str]
 
-    @property
-    def title(self) -> str:
-        """
-        :return: The forge's name as it is written: GitHub, GitLab or Gitea.
-        """
-        return {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea"}[self.name]
+    root: Path
+    web: str | None = None
 
     @abstractmethod
     def available(self) -> bool:
-        """:return: True when the forge can be used."""
+        """
+        Tell whether the forge can be used.
+
+        :returns: True when its tool or token is set up.
+        """
+
+    @abstractmethod
+    def pull_request(self, number: int) -> PullRequest | None:
+        """
+        Read one pull request.
+
+        :param number: Pull request number.
+        :returns: The pull request, or ``None`` when it cannot be read.
+        """
+
+    @abstractmethod
+    def find_open(self, head: str) -> PullRequest | None:
+        """
+        Find the open pull request for a head branch.
+
+        :param head: Head branch name.
+        :returns: The pull request, or ``None`` when none is open.
+        """
+
+    @abstractmethod
+    def create(
+        self, *, head: str, base: str, title: str, body: str, label: str
+    ) -> PullRequest:
+        """
+        Open a pull request and label it.
+
+        :param head: Head branch.
+        :param base: Base branch.
+        :param title: Title.
+        :param body: Description.
+        :param label: Label to add; created when missing.
+        :returns: The opened pull request.
+        """
+
+    @abstractmethod
+    def update(self, number: int, *, title: str, body: str) -> None:
+        """
+        Replace a pull request's title and description.
+
+        :param number: Pull request number.
+        :param title: New title.
+        :param body: New description.
+        """
+
+    @abstractmethod
+    def create_release(
+        self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
+    ) -> str:
+        """
+        Create a release for an existing tag.
+
+        :param tag: Tag the release is for; it must already be pushed.
+        :param notes: Release notes in Markdown.
+        :param prerelease: Mark the release as a pre-release.
+        :param files: Files to attach, where the forge takes them.
+        :returns: The release's web address.
+        """
 
     def require(self, what: str) -> None:
         """
@@ -3920,66 +4176,112 @@ class Forge(ABC):
         :raises EnvironmentProblemError: If it is not available.
         """
         if not self.available():
-            raise EnvironmentProblemError(f"{what} needs {self.cli}.")
-
-    @abstractmethod
-    def pull_request(self, number: int) -> PullRequest | None:
-        """:return: One pull request, or ``None`` when it cannot be read."""
-
-    @abstractmethod
-    def find_open(self, head: str) -> PullRequest | None:
-        """:return: The open pull request for a head branch, if any."""
-
-    @abstractmethod
-    def create(
-        self, *, head: str, base: str, title: str, body: str, label: str
-    ) -> PullRequest:
-        """:return: The pull request it opened."""
-
-    @abstractmethod
-    def update(self, number: int, *, title: str, body: str) -> None:
-        """Replace a pull request's title and description."""
-
-    @abstractmethod
-    def create_release(
-        self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
-    ) -> str:
-        """:return: The address of the release it created for a tag."""
+            raise EnvironmentProblemError(f"{what} needs {self.needs}.")
 
 
 class GitHub(Forge):
-    """GitHub, through ``gh``."""
+    """
+    GitHub, through the ``gh`` command line tool.
+
+    :param root: Project root.
+    :param web: Web address of the repository, if known.
+    """
+
+    name = "github"
+    title = "GitHub"
+    pr_path = "pull"
+    needs = "the GitHub CLI `gh`, signed in (GH_TOKEN in CI)"
+    ready = "gh is signed in"
+    missing = "gh is missing or not signed in"
 
     def available(self) -> bool:
-        return github.available(self.root)
+        return self._gh(["auth", "status"], check=False) is not None
 
     def pull_request(self, number: int) -> PullRequest | None:
-        return github.pull_request(self.root, number)
+        out = self._gh(
+            ["pr", "view", str(number), "--json", _PULL_REQUEST_FIELDS], check=False
+        )
+        try:
+            return self._to_pull_request(json.loads(out)) if out else None
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return None
 
     def find_open(self, head: str) -> PullRequest | None:
-        return github.find_open_pull_request(self.root, head)
+        out = self._gh(
+            ["pr", "list", "--head", head, "--state", "open"]
+            + ["--json", _PULL_REQUEST_FIELDS]
+        )
+        items = json.loads(out or "[]")
+        return self._to_pull_request(items[0]) if items else None
 
     def create(
         self, *, head: str, base: str, title: str, body: str, label: str
     ) -> PullRequest:
-        return github.create_pull_request(
-            self.root, head=head, base=base, title=title, body=body, label=label
+        # Without --force an existing label (and its colour) is left as it is.
+        self._gh(["label", "create", label], check=False)
+        url = self._gh(
+            ["pr", "create", "--head", head, "--base", base]
+            + ["--title", title, "--body", body, "--label", label]
+        )
+        return self.find_open(head) or PullRequest(
+            number=0, title=title, body=body, labels=(label,), url=url or ""
         )
 
     def update(self, number: int, *, title: str, body: str) -> None:
-        github.update_pull_request(self.root, number, title=title, body=body)
+        self._gh(["pr", "edit", str(number), "--title", title, "--body", body])
 
     def create_release(
         self, *, tag: str, notes: str, prerelease: bool, files: list[Path]
     ) -> str:
-        return github.create_release(
-            self.root, tag=tag, notes=notes, prerelease=prerelease, files=files
+        # Created as a draft, filled, then published, which also works with
+        # immutable releases.
+        args = ["release", "create", tag, "--title", tag, "--notes", notes]
+        args += ["--verify-tag", "--draft"]
+        if prerelease:
+            args.append("--prerelease")
+        url = self._gh(args) or ""
+        if files:
+            self._gh(["release", "upload", tag, "--clobber", *map(str, files)])
+        published = self._gh(["release", "edit", tag, "--draft=false"])
+        return (published or url).strip()
+
+    @staticmethod
+    def _to_pull_request(data: dict[str, Any]) -> PullRequest:
+        return PullRequest(
+            number=int(data["number"]),
+            title=data.get("title", ""),
+            body=data.get("body", "") or "",
+            labels=tuple(label["name"] for label in data.get("labels", [])),
+            url=data.get("url", ""),
+        )
+
+    def _gh(self, args: list[str], *, check: bool = True) -> str | None:
+        done = environment.run(["gh", *args], self.root)
+        if done is not None and done.returncode == 0:
+            return done.stdout.strip()
+        if not check:
+            return None
+        if done is None:
+            raise EnvironmentProblemError(
+                "the GitHub CLI `gh` is not installed. Install it from "
+                "https://cli.github.com to use release --pr."
+            )
+        raise EnvironmentProblemError(
+            f"gh {' '.join(args[:2])} failed: {done.stderr.strip()}"
         )
 
 
 @dataclass
 class _Rest(Forge):
-    """A forge reached over its REST API with a token."""
+    """
+    A forge reached over its REST API with a token.
+
+    :param root: Project root.
+    :param web: Web address of the repository, if known.
+    :param api: Address of the API root.
+    :param project: The ``owner/name`` path of the repository.
+    :param token: Access token.
+    """
 
     api: str = ""
     project: str = ""
@@ -3988,10 +4290,6 @@ class _Rest(Forge):
     def available(self) -> bool:
         return bool(self.api and self.project and self.token)
 
-    @abstractmethod
-    def _headers(self) -> dict[str, str]:
-        """:return: The headers that carry the token."""
-
     def call(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         """
         Call the API.
@@ -3999,7 +4297,7 @@ class _Rest(Forge):
         :param method: HTTP method.
         :param path: Path below the API root.
         :param data: JSON body.
-        :return: The decoded JSON answer.
+        :returns: The decoded JSON answer.
         :raises EnvironmentProblemError: If the call fails.
         """
         url = f"{self.api}{path}"
@@ -4035,30 +4333,33 @@ class _Rest(Forge):
             ) from error
         return json.loads(text) if text.strip() else None
 
+    @abstractmethod
+    def _headers(self) -> dict[str, str]: ...
+
 
 @dataclass
 class GitLab(_Rest):
-    """GitLab, through its REST API (v4)."""
+    """
+    GitLab, through its REST API (v4).
 
-    def _headers(self) -> dict[str, str]:
-        return {"PRIVATE-TOKEN": self.token}
+    :param root: Project root.
+    :param web: Web address of the repository, if known.
+    :param api: Address of the API root.
+    :param project: The ``group/name`` path of the project.
+    :param token: Access token with the ``api`` scope.
+    """
 
-    def _base(self) -> str:
-        return f"/projects/{urllib.parse.quote(self.project, safe='')}"
-
-    @staticmethod
-    def _to_pr(data: dict[str, Any]) -> PullRequest:
-        return PullRequest(
-            number=int(data["iid"]),
-            title=data.get("title", ""),
-            body=data.get("description") or "",
-            labels=tuple(data.get("labels") or ()),
-            url=data.get("web_url", ""),
-        )
+    name = "gitlab"
+    title = "GitLab"
+    pr_path = "-/merge_requests"
+    pr_sign = "!"
+    compare_path = "-/compare"
+    needs = "GITLAB_TOKEN, a token with the api scope"
+    missing = "GITLAB_TOKEN is not set"
 
     def pull_request(self, number: int) -> PullRequest | None:
         try:
-            return self._to_pr(
+            return self._to_pull_request(
                 self.call("GET", f"{self._base()}/merge_requests/{number}")
             )
         except EnvironmentProblemError:
@@ -4067,7 +4368,7 @@ class GitLab(_Rest):
     def find_open(self, head: str) -> PullRequest | None:
         query = urllib.parse.urlencode({"state": "opened", "source_branch": head})
         items = self.call("GET", f"{self._base()}/merge_requests?{query}") or []
-        return self._to_pr(items[0]) if items else None
+        return self._to_pull_request(items[0]) if items else None
 
     def create(
         self, *, head: str, base: str, title: str, body: str, label: str
@@ -4080,7 +4381,9 @@ class GitLab(_Rest):
             "labels": label,
             "remove_source_branch": True,
         }
-        return self._to_pr(self.call("POST", f"{self._base()}/merge_requests", data))
+        return self._to_pull_request(
+            self.call("POST", f"{self._base()}/merge_requests", data)
+        )
 
     def update(self, number: int, *, title: str, body: str) -> None:
         self.call(
@@ -4100,48 +4403,58 @@ class GitLab(_Rest):
         links = answer.get("_links", {})
         return links.get("self", "") or f"{self.web}/-/releases/{tag}"
 
+    @staticmethod
+    def _to_pull_request(data: dict[str, Any]) -> PullRequest:
+        return PullRequest(
+            number=int(data["iid"]),
+            title=data.get("title", ""),
+            body=data.get("description") or "",
+            labels=tuple(data.get("labels") or ()),
+            url=data.get("web_url", ""),
+        )
+
+    def _headers(self) -> dict[str, str]:
+        return {"PRIVATE-TOKEN": self.token}
+
+    def _base(self) -> str:
+        return f"/projects/{urllib.parse.quote(self.project, safe='')}"
+
 
 @dataclass
 class Gitea(_Rest):
-    """Gitea and Forgejo, through their REST API (v1)."""
+    """
+    Gitea and Forgejo, through their REST API (v1).
 
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"token {self.token}"}
+    :param root: Project root.
+    :param web: Web address of the repository, if known.
+    :param api: Address of the API root.
+    :param project: The ``owner/name`` path of the repository.
+    :param token: Access token with repository access.
+    """
 
-    def _base(self) -> str:
-        return f"/repos/{self.project}"
-
-    @staticmethod
-    def _to_pr(data: dict[str, Any]) -> PullRequest:
-        return PullRequest(
-            number=int(data["number"]),
-            title=data.get("title", ""),
-            body=data.get("body") or "",
-            labels=tuple(label["name"] for label in data.get("labels") or ()),
-            url=data.get("html_url", ""),
-        )
+    name = "gitea"
+    title = "Gitea"
+    pr_path = "pulls"
+    needs = "GITEA_TOKEN, a token with repository access"
+    missing = "GITEA_TOKEN is not set"
 
     def pull_request(self, number: int) -> PullRequest | None:
         try:
-            return self._to_pr(self.call("GET", f"{self._base()}/pulls/{number}"))
+            return self._to_pull_request(
+                self.call("GET", f"{self._base()}/pulls/{number}")
+            )
         except EnvironmentProblemError:
             return None
 
     def find_open(self, head: str) -> PullRequest | None:
-        items = self.call("GET", f"{self._base()}/pulls?state=open&limit=50") or []
-        for item in items:
-            if (item.get("head") or {}).get("ref") == head:
-                return self._to_pr(item)
-        return None
-
-    def _label_id(self, name: str) -> int:
-        for label in self.call("GET", f"{self._base()}/labels?limit=50") or []:
-            if label.get("name") == name:
-                return int(label["id"])
-        made = self.call(
-            "POST", f"{self._base()}/labels", {"name": name, "color": "#ededed"}
+        return next(
+            (
+                self._to_pull_request(item)
+                for item in self._pages(f"{self._base()}/pulls?state=open")
+                if (item.get("head") or {}).get("ref") == head
+            ),
+            None,
         )
-        return int(made["id"])
 
     def create(
         self, *, head: str, base: str, title: str, body: str, label: str
@@ -4153,7 +4466,7 @@ class Gitea(_Rest):
             "body": body,
             "labels": [self._label_id(label)],
         }
-        return self._to_pr(self.call("POST", f"{self._base()}/pulls", data))
+        return self._to_pull_request(self.call("POST", f"{self._base()}/pulls", data))
 
     def update(self, number: int, *, title: str, body: str) -> None:
         self.call(
@@ -4169,30 +4482,67 @@ class Gitea(_Rest):
         answer = self.call("POST", f"{self._base()}/releases", data) or {}
         return answer.get("html_url", "")
 
+    @staticmethod
+    def _to_pull_request(data: dict[str, Any]) -> PullRequest:
+        return PullRequest(
+            number=int(data["number"]),
+            title=data.get("title", ""),
+            body=data.get("body") or "",
+            labels=tuple(label["name"] for label in data.get("labels") or ()),
+            url=data.get("html_url", ""),
+        )
 
-def _kind(config: Config, host: str | None) -> str:
-    """Choose the forge for a repository."""
-    if config.forge != "auto":
-        return config.forge
-    if os.environ.get("GITLAB_CI") or (host and "gitlab" in host):
-        return "gitlab"
-    if os.environ.get("GITEA_ACTIONS") or os.environ.get("FORGEJO_ACTIONS"):
-        return "gitea"
-    if host and any(word in host for word in ("gitea", "forgejo", "codeberg")):
-        return "gitea"
-    return "github"
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"token {self.token}"}
+
+    def _base(self) -> str:
+        return f"/repos/{self.project}"
+
+    def _pages(self, path: str) -> Iterator[dict[str, Any]]:
+        # A server may cap the page size below the one asked for, so only an
+        # empty page ends the listing.
+        joiner = "&" if "?" in path else "?"
+        page = 1
+        while items := self.call(
+            "GET", f"{path}{joiner}limit={_PAGE_SIZE}&page={page}"
+        ):
+            yield from items
+            page += 1
+
+    def _label_id(self, name: str) -> int:
+        for label in self._pages(f"{self._base()}/labels"):
+            if label.get("name") == name:
+                return int(label["id"])
+        made = self.call(
+            "POST", f"{self._base()}/labels", {"name": name, "color": "#ededed"}
+        )
+        return int(made["id"])
 
 
-def current(config: Config) -> Forge:
+def remote(repo: git.Repo | None) -> tuple[str, str, str] | None:
+    """
+    Read the ``origin`` remote.
+
+    :param repo: The repository.
+    :returns: The scheme, host and ``owner/name`` path, or ``None``.
+    """
+    url = repo.git("remote", "get-url", "origin", check=False) if repo else None
+    match = _REMOTE_RE.match((url or "").strip())
+    if match is None:
+        return None
+    return match["scheme"] or "https", match["host"], match["path"]
+
+
+def current(config: Config, repo: git.Repo | None = None) -> Forge:
     """
     Build the forge for a repository.
 
     :param config: The loaded configuration.
-    :return: The forge, which may not be available.
+    :param repo: The repository, when the caller already opened it.
+    :returns: The forge, which may not be available.
     """
-    repo = git.Repo.open(config.root)
-    found = remote(repo)
-    scheme, host, path = found if found else ("https", None, "")
+    found = remote(repo or git.Repo.open(config.root))
+    scheme, host, path = found or ("https", None, "")
     web = f"https://{host}/{path}" if host else None
     kind = _kind(config, host)
     if kind == "gitlab":
@@ -4201,40 +4551,37 @@ def current(config: Config) -> Forge:
             or os.environ.get("CI_API_V4_URL")
             or (f"{scheme}://{host}/api/v4" if host else "")
         )
-        path = path or os.environ.get("CI_PROJECT_PATH", "")
         return GitLab(
             root=config.root,
-            name="gitlab",
             web=web,
-            pr_path="-/merge_requests",
-            cli="GITLAB_TOKEN, a token with the api scope",
             api=api.rstrip("/"),
-            project=path,
+            project=path or os.environ.get("CI_PROJECT_PATH", ""),
             token=os.environ.get("GITLAB_TOKEN", ""),
         )
     if kind == "gitea":
-        server = os.environ.get("GITHUB_SERVER_URL", "") if not host else ""
-        api = os.environ.get("GITEA_API_URL") or (
-            f"{scheme}://{host}/api/v1"
-            if host
-            else (f"{server.rstrip('/')}/api/v1" if server else "")
-        )
-        path = path or os.environ.get("GITHUB_REPOSITORY", "")
+        server = os.environ.get("GITHUB_SERVER_URL", "").rstrip("/")
+        base = f"{scheme}://{host}" if host else server
+        api = os.environ.get("GITEA_API_URL") or (f"{base}/api/v1" if base else "")
         return Gitea(
             root=config.root,
-            name="gitea",
             web=web,
-            pr_path="pulls",
-            cli="GITEA_TOKEN, a token with repository access",
             api=api.rstrip("/"),
-            project=path,
+            project=path or os.environ.get("GITHUB_REPOSITORY", ""),
             token=os.environ.get("GITEA_TOKEN", ""),
         )
-    return GitHub(
-        root=config.root,
-        name="github",
-        web=github.repo_url(repo) if repo else None,
-    )
+    return GitHub(root=config.root, web=web if host and "github" in host else None)
+
+
+def _kind(config: Config, host: str | None) -> str:
+    if config.forge != "auto":
+        return config.forge
+    if os.environ.get("GITLAB_CI") or (host and "gitlab" in host):
+        return "gitlab"
+    if os.environ.get("GITEA_ACTIONS") or os.environ.get("FORGEJO_ACTIONS"):
+        return "gitea"
+    if host and any(word in host for word in _GITEA_HOSTS):
+        return "gitea"
+    return "github"
 ```
 
 ## File: src/gitversioned/git.py
@@ -4260,21 +4607,18 @@ Example:
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loguru import logger
+from gitversioned import environment
 
 __all__ = [
     "ArchiveInfo",
     "Commit",
     "Repo",
-    "build_time",
-    "is_ci",
     "read_archive",
     "read_sdist_version",
     "run",
@@ -4287,28 +4631,6 @@ _STATUS_PREFIX = 3
 _DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<sha>[0-9a-f]+)$")
 
 
-def is_ci() -> bool:
-    """
-    :return: True when a CI system is detected through the ``CI`` variable.
-    """
-    return os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
-
-
-def build_time() -> datetime:
-    """
-    The time of this build, for build dates and release dates.
-
-    ``SOURCE_DATE_EPOCH`` (https://reproducible-builds.org/specs/source-date-epoch/)
-    fixes it, so a rebuild of the same source gives the same version and changelog.
-
-    :return: The current time in UTC, or the time ``SOURCE_DATE_EPOCH`` names.
-    """
-    epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
-    if epoch.isdigit():
-        return datetime.fromtimestamp(int(epoch), tz=timezone.utc)
-    return datetime.now(tz=timezone.utc)
-
-
 def run(args: list[str], cwd: Path, *, check: bool = True) -> str | None:
     """
     Run a git command and return its output.
@@ -4316,28 +4638,23 @@ def run(args: list[str], cwd: Path, *, check: bool = True) -> str | None:
     :param args: Arguments after ``git``.
     :param cwd: Folder to run in.
     :param check: When False, a failing command returns ``None`` instead of raising.
-    :return: Standard output without the trailing newline, or ``None`` on failure
+    :returns: Standard output without the trailing newline, or ``None`` on failure
         when ``check`` is False.
+    :raises FileNotFoundError: If git is not installed and ``check`` is True.
     :raises subprocess.CalledProcessError: If the command fails and ``check`` is True.
     """
-    logger.debug(f"git {' '.join(args)}")
-    try:
-        result = subprocess.run(  # noqa: S603
-            ["git", *args],  # noqa: S607
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=check,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except FileNotFoundError:
+    done = environment.run(["git", *args], cwd)
+    if done is None:
         if check:
-            raise
+            raise FileNotFoundError("git")
         return None
-    if result.returncode != 0:
+    if done.returncode != 0:
+        if check:
+            raise subprocess.CalledProcessError(
+                done.returncode, done.args, done.stdout, done.stderr
+            )
         return None
-    return result.stdout.rstrip("\n")
+    return done.stdout.rstrip("\n")
 
 
 @dataclass(frozen=True)
@@ -4345,19 +4662,14 @@ class Commit:
     """
     One commit as the changelog and the bump rules need it.
 
-    :param sha: Full commit hash; empty for a change file.
+    :param sha: Full commit hash.
     :param subject: First line of the message.
     :param body: Rest of the message.
-    :param level: A bump level that replaces the one the subject gives, set by a
-        change file's ``bump``; ``none`` asks for no release.
-    :param path: The change file this entry came from, if any.
     """
 
     sha: str
     subject: str
     body: str = ""
-    level: str | None = None
-    path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -4670,272 +4982,345 @@ def read_sdist_version(root: Path) -> str | None:
     return None
 ```
 
-## File: src/gitversioned/github.py
+## File: src/gitversioned/locators.py
 
 ```python
 """
-The GitHub side of a release, through the ``gh`` command line tool.
+Locators: where the version sits inside each kind of file.
 
-Nothing here is needed to resolve, stamp or check a version. The release pull
-request, pull request titles for the changelog and label overrides use it, and
-each caller degrades or fails with a clear message when ``gh`` is not usable.
+A locator takes a file's text and returns the spans to replace, so a stamp
+changes those characters and nothing else. Manifests known by name have a
+locator each; ``[[targets]]`` entries build one from a dotted key or a regular
+expression.
 
 Example:
 ::
     from pathlib import Path
 
-    from gitversioned import github
+    from gitversioned.locators import for_file
 
-    if github.available(Path.cwd()):
-        print(github.pull_request(Path.cwd(), 41))
+    kind, standard, locate = for_file(Path("Cargo.toml"))
+    text = '[package]\nname = "demo"\nversion = "1.2.3"\n'
+    span = locate(text)[0]
+    assert text[span.start : span.end] == "1.2.3"
 """
 
 from __future__ import annotations
 
-import json
 import re
-import shutil
-import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Literal
 
-from loguru import logger
-
-from gitversioned import git
-from gitversioned.errors import EnvironmentProblemError
+from gitversioned.editors import (
+    json_span,
+    json_spans,
+    toml_span,
+    toml_table_spans,
+    yaml_span,
+)
+from gitversioned.errors import ConfigError
+from gitversioned.model import Standard
 
 __all__ = [
-    "PullRequest",
-    "available",
-    "create_pull_request",
-    "create_release",
-    "find_open_pull_request",
-    "gh",
-    "pull_request",
-    "repo_url",
-    "update_pull_request",
+    "Locator",
+    "Span",
+    "SpanKind",
+    "by_key",
+    "by_pattern",
+    "cargo_lock",
+    "for_file",
+    "is_dockerfile",
+    "is_known",
+    "nothing",
+    "npm_workspace",
 ]
+
+SpanKind = Literal["version", "req", "date"]
+
+_DOCKER_NAMES: Annotated[tuple[str, ...], "Base names of container build files"] = (
+    "Dockerfile",
+    "Containerfile",
+)
+_DOCKER_LABEL: Annotated[re.Pattern[str], "A literal OCI version label"] = re.compile(
+    r"""org\.opencontainers\.image\.version\s*=\s*(?P<q>["']?)(?P<value>[^"'\s\\]+)(?P=q)"""
+)
+_NPM_DEPENDENCY_TABLES: Annotated[
+    tuple[str, ...], "package.json tables that hold dependencies"
+] = (
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+)
+_NPM_SINGLE_VERSION: Annotated[
+    re.Pattern[str], "An npm range that names one version"
+] = re.compile(r"^[\^~=]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+_DEPENDENCY_DEPTH: Annotated[int, "JSON depth of a dependency entry"] = 2
+_CARGO_DEPENDENCY_TABLE: Annotated[
+    re.Pattern[str], "A Cargo table that holds dependencies"
+] = re.compile(r"(^|\.)(dev-|build-)?dependencies$")
+_INLINE_VERSION: Annotated[
+    re.Pattern[str], "The version of an inline Cargo dependency table"
+] = re.compile(r"""\bversion\s*=\s*(?P<q>["'])(?P<value>[^"']*)(?P=q)""")
+_INLINE_PATH: Annotated[re.Pattern[str], "The path key of an inline table"] = (
+    re.compile(r"\bpath\s*=")
+)
+_TABLE_VERSION: Annotated[
+    re.Pattern[str], "The version line of a Cargo dependency table"
+] = re.compile(r"""(?m)^\s*version\s*=\s*(["'])(?P<value>[^"']*)\1""")
+_TABLE_PATH: Annotated[re.Pattern[str], "The path line of a Cargo dependency table"] = (
+    re.compile(r"(?m)^\s*path\s*=")
+)
+_LOCK_ENTRY: Annotated[re.Pattern[str], "One package entry of a Cargo.lock"] = (
+    re.compile(
+        r'\[\[package\]\]\s*\nname = "(?P<name>[^"]+)"\s*\nversion = "(?P<value>[^"]+)"'
+    )
+)
 
 
 @dataclass(frozen=True)
-class PullRequest:
+class Span:
     """
-    The parts of a pull request gitversioned reads.
+    One value to replace inside a file.
 
-    :param number: Pull request number.
-    :param title: Title.
-    :param body: Description.
-    :param labels: Label names.
-    :param url: Web address.
+    :param kind: ``version`` for a version, ``req`` for a dependency requirement
+        whose operator is kept, ``date`` for a release date.
+    :param start: First character of the value.
+    :param end: One past the last character.
+    :param insert: True when the key is missing and a ``key: "value"`` line is
+        added at ``start`` instead of a value being replaced.
     """
 
-    number: int
-    title: str
-    body: str
-    labels: tuple[str, ...]
-    url: str = ""
+    kind: SpanKind
+    start: int
+    end: int
+    insert: bool = False
 
 
-def gh(args: list[str], cwd: Path, *, check: bool = True) -> str | None:
+Locator = Callable[[str], list[Span]]
+
+
+def for_file(path: Path) -> tuple[str, Standard, Locator] | None:
     """
-    Run a ``gh`` command.
+    Choose the locator for a file recognised by its name.
 
-    :param args: Arguments after ``gh``.
-    :param cwd: Folder to run in.
-    :param check: When False, failure returns ``None`` instead of raising.
-    :return: Standard output, or ``None`` on failure when ``check`` is False.
-    :raises EnvironmentProblemError: If ``gh`` is missing or the command fails
-        and ``check`` is True.
+    :param path: The file.
+    :returns: The kind of file, the version spelling it expects and its
+        locator, or ``None`` when the name is not known.
     """
-    if shutil.which("gh") is None:
-        if check:
-            raise EnvironmentProblemError(
-                "the GitHub CLI `gh` is not installed. Install it from "
-                "https://cli.github.com to use release --pr."
-            )
-        return None
-    logger.debug(f"gh {' '.join(args[:3])}")
-    result = subprocess.run(  # noqa: S603
-        ["gh", *args],  # noqa: S607
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        if check:
-            raise EnvironmentProblemError(
-                f"gh {' '.join(args[:2])} failed: {result.stderr.strip()}"
-            )
-        return None
-    return result.stdout.strip()
+    if is_dockerfile(path.name):
+        return "dockerfile", "semver", _docker
+    return _NAMED.get(path.name)
 
 
-def available(cwd: Path) -> bool:
+def is_known(name: str) -> bool:
     """
-    :return: True when ``gh`` is installed and signed in for this repository.
+    Tell whether discovery recognises a file name.
+
+    :param name: File name without its folder.
+    :returns: True for a known manifest or a Dockerfile.
     """
-    return gh(["auth", "status"], cwd, check=False) is not None
+    return name in _NAMED or is_dockerfile(name)
 
 
-def repo_url(repo: git.Repo) -> str | None:
+def is_dockerfile(name: str) -> bool:
     """
-    Work out the web address of the repository from its ``origin`` remote.
+    Tell whether a file name is a Dockerfile or Containerfile.
 
-    :param repo: The repository.
-    :return: An ``https://github.com/owner/name`` address, or ``None``.
+    :param name: File name without its folder.
+    :returns: True for ``Dockerfile``, ``Dockerfile.dev``, ``app.Dockerfile``
+        and the same spellings of ``Containerfile``.
     """
-    remote = repo.git("remote", "get-url", "origin", check=False)
-    if not remote:
-        return None
-    match = re.match(
-        r"^(?:https?://|git@|ssh://git@)(?P<host>[^/:]+)[/:](?P<path>.+?)(?:\.git)?/?$",
-        remote.strip(),
-    )
-    if match is None or "github" not in match["host"]:
-        return None
-    return f"https://{match['host']}/{match['path']}"
-
-
-def _to_pull_request(data: dict[str, Any]) -> PullRequest:
-    """Build a pull request from ``gh`` JSON."""
-    return PullRequest(
-        number=int(data["number"]),
-        title=data.get("title", ""),
-        body=data.get("body", "") or "",
-        labels=tuple(label["name"] for label in data.get("labels", [])),
-        url=data.get("url", ""),
+    return any(
+        name == base or name.startswith(f"{base}.") or name.endswith(f".{base}")
+        for base in _DOCKER_NAMES
     )
 
 
-def pull_request(cwd: Path, number: int) -> PullRequest | None:
+def nothing(text: str) -> list[Span]:  # noqa: ARG001
     """
-    Read one pull request.
+    Locate nothing; the locator of a file that is written whole.
 
-    :param cwd: Folder inside the repository.
-    :param number: Pull request number.
-    :return: The pull request, or ``None`` when it cannot be read.
+    :param text: File content.
+    :returns: An empty list.
     """
-    out = gh(
-        ["pr", "view", str(number), "--json", "number,title,body,labels,url"],
-        cwd,
-        check=False,
+    return []
+
+
+def by_key(path: Path, key: str) -> Locator:
+    """
+    Build a locator for a dotted key in a TOML, JSON or YAML file.
+
+    :param path: The file, whose suffix picks the format.
+    :param key: Dotted path of the value, such as ``tool.demo.version``.
+    :returns: The locator.
+    :raises ConfigError: If the file's format has no keys.
+    """
+    parts = key.split(".")
+    suffix = path.suffix.lower()
+    if suffix == ".toml":
+        return lambda text: _spans("version", toml_span(text, parts))
+    if suffix == ".json":
+        return lambda text: _spans("version", json_span(text, parts))
+    if suffix in (".yaml", ".yml", ".cff"):
+        return lambda text: _spans("version", yaml_span(text, parts))
+    raise ConfigError(
+        f"target {path.name}: `key` works for .toml, .json, .yaml and .yml files. "
+        "Use `pattern` for other files."
     )
-    if not out:
-        return None
+
+
+def by_pattern(path: Path, pattern: str) -> Locator:
+    """
+    Build a locator from a regular expression with a ``version`` group.
+
+    :param path: The file, named in error messages.
+    :param pattern: Regular expression; every match is a value to replace.
+    :returns: The locator.
+    :raises ConfigError: If the pattern is invalid or has no ``version`` group.
+    """
     try:
-        return _to_pull_request(json.loads(out))
-    except (json.JSONDecodeError, KeyError, TypeError):
-        return None
+        compiled = re.compile(pattern, re.MULTILINE)
+    except re.error as error:
+        raise ConfigError(f"target {path.name}: invalid pattern: {error}") from error
+    if "version" not in compiled.groupindex:
+        raise ConfigError(f"target {path.name}: pattern needs a (?P<version>...) group")
+    return lambda text: [
+        Span("version", match.start("version"), match.end("version"))
+        for match in compiled.finditer(text)
+    ]
 
 
-def find_open_pull_request(cwd: Path, head: str) -> PullRequest | None:
+def cargo_lock(names: set[str]) -> Locator:
     """
-    Find the open pull request for a head branch.
+    Build a locator for the lock entries of the workspace's own crates.
 
-    :param cwd: Folder inside the repository.
-    :param head: Head branch name.
-    :return: The pull request, or ``None`` when none is open.
+    :param names: Names of the crates in the workspace.
+    :returns: The locator.
     """
-    out = gh(
-        [
-            "pr",
-            "list",
-            "--head",
-            head,
-            "--state",
-            "open",
-            "--json",
-            "number,title,body,labels,url",
-        ],
-        cwd,
+    return lambda text: [
+        Span("version", match.start("value"), match.end("value"))
+        for match in _LOCK_ENTRY.finditer(text)
+        if match["name"] in names
+    ]
+
+
+def npm_workspace(names: set[str]) -> Locator:
+    """
+    Build a locator for a package.json in a repository with several packages.
+
+    Besides the package's own version it finds dependencies on the other
+    packages of the repository that name a single version (``1.2.0``,
+    ``^1.2.0``, ``~1.2.0``), so they follow a release as Cargo path
+    dependencies do. ``workspace:`` and ``*`` ranges are left alone.
+
+    :param names: Names of the npm packages in the repository.
+    :returns: The locator.
+    """
+    return lambda text: (
+        _npm(text)
+        + [
+            Span("req", start, end)
+            for path, (start, end) in json_spans(text).items()
+            if len(path) == _DEPENDENCY_DEPTH
+            and path[0] in _NPM_DEPENDENCY_TABLES
+            and path[1] in names
+            and _NPM_SINGLE_VERSION.match(text[start:end])
+        ]
     )
-    items = json.loads(out or "[]")
-    return _to_pull_request(items[0]) if items else None
 
 
-def create_pull_request(
-    cwd: Path, *, head: str, base: str, title: str, body: str, label: str
-) -> PullRequest:
-    """
-    Open a pull request and label it.
+def _spans(kind: SpanKind, *found: tuple[int, int] | None) -> list[Span]:
+    return [Span(kind, span[0], span[1]) for span in found if span is not None]
 
-    :param cwd: Folder inside the repository.
-    :param head: Head branch.
-    :param base: Base branch.
-    :param title: Title.
-    :param body: Description.
-    :param label: Label to add; created when missing.
-    :return: The opened pull request.
-    """
-    # Without --force an existing label (and its colour) is left as it is.
-    gh(["label", "create", label], cwd, check=False)
-    url = gh(
-        [
-            "pr",
-            "create",
-            "--head",
-            head,
-            "--base",
-            base,
-            "--title",
-            title,
-            "--body",
-            body,
-            "--label",
-            label,
-        ],
-        cwd,
+
+def _pyproject(text: str) -> list[Span]:
+    return _spans("version", toml_span(text, ["project", "version"]))
+
+
+def _cargo(text: str) -> list[Span]:
+    spans = _spans(
+        "version",
+        toml_span(text, ["package", "version"]),
+        toml_span(text, ["workspace", "package", "version"]),
     )
-    found = find_open_pull_request(cwd, head)
-    if found is not None:
-        return found
-    return PullRequest(number=0, title=title, body=body, labels=(label,), url=url or "")
+    # Path dependencies pin the crates of the same workspace, inline
+    # (`core = { path = "../core", version = "1.2.3" }`) or as a table.
+    for name, start, end in toml_table_spans(text):
+        parent, _, leaf = name.rpartition(".")
+        if _CARGO_DEPENDENCY_TABLE.search(name):
+            offset = start
+            for line in text[start:end].splitlines(keepends=True):
+                match = _INLINE_VERSION.search(line)
+                if match and _INLINE_PATH.search(line):
+                    spans += _spans(
+                        "req",
+                        (offset + match.start("value"), offset + match.end("value")),
+                    )
+                offset += len(line)
+        elif leaf and _CARGO_DEPENDENCY_TABLE.search(parent):
+            body = text[start:end]
+            match = _TABLE_VERSION.search(body)
+            if match and _TABLE_PATH.search(body):
+                spans += _spans(
+                    "req", (start + match.start("value"), start + match.end("value"))
+                )
+    return spans
 
 
-def update_pull_request(cwd: Path, number: int, *, title: str, body: str) -> None:
-    """
-    Replace the title and description of a pull request.
-
-    :param cwd: Folder inside the repository.
-    :param number: Pull request number.
-    :param title: New title.
-    :param body: New description.
-    """
-    gh(["pr", "edit", str(number), "--title", title, "--body", body], cwd)
+def _npm(text: str) -> list[Span]:
+    return _spans("version", json_span(text, ["version"]))
 
 
-def create_release(
-    cwd: Path,
-    *,
-    tag: str,
-    notes: str,
-    prerelease: bool,
-    files: list[Path] | None = None,
-) -> str:
-    """
-    Create a GitHub release for an existing tag, with its notes and files.
+def _tauri(text: str) -> list[Span]:
+    # Tauri 2 keeps the version at the top, Tauri 1 under `package`.
+    return _npm(text) or _spans("version", json_span(text, ["package", "version"]))
 
-    The release is created as a draft, the files are uploaded, then it is
-    published, which also works with immutable releases.
 
-    :param cwd: Folder inside the repository.
-    :param tag: Tag the release is for; it must already be pushed.
-    :param notes: Release notes in Markdown.
-    :param prerelease: Mark the release as a pre-release.
-    :param files: Files to attach.
-    :return: The release's web address.
-    """
-    args = ["release", "create", tag, "--title", tag, "--notes", notes]
-    args += ["--verify-tag", "--draft"]
-    if prerelease:
-        args.append("--prerelease")
-    url = gh(args, cwd) or ""
-    if files:
-        gh(["release", "upload", tag, "--clobber", *map(str, files)], cwd)
-    published = gh(["release", "edit", tag, "--draft=false"], cwd)
-    return (published or url).strip()
+def _helm(text: str) -> list[Span]:
+    return _spans(
+        "version", yaml_span(text, ["version"]), yaml_span(text, ["appVersion"])
+    )
+
+
+def _citation(text: str) -> list[Span]:
+    spans = _spans("version", yaml_span(text, ["version"])) + _spans(
+        "date", yaml_span(text, ["date-released"])
+    )
+    kinds = {span.kind for span in spans}
+    # A citation file may leave both keys to the release: they are added at the
+    # end, version first, so GitHub's citation names the latest release.
+    end = len(text)
+    if "date" not in kinds:
+        spans.append(Span("date", end, end, insert=True))
+    if "version" not in kinds:
+        spans.append(Span("version", end, end, insert=True))
+    return spans
+
+
+def _docker(text: str) -> list[Span]:
+    # A label that refers to a build argument is filled at build time.
+    return [
+        Span("version", match.start("value"), match.end("value"))
+        for match in _DOCKER_LABEL.finditer(text)
+        if not match["value"].startswith("$")
+    ]
+
+
+# Defined last: the table refers to the locators above.
+_NAMED: Annotated[
+    dict[str, tuple[str, Standard, Locator]],
+    "Kind, version spelling and locator per manifest file name",
+] = {
+    "pyproject.toml": ("pyproject", "pep440", _pyproject),
+    "Cargo.toml": ("cargo", "semver", _cargo),
+    "package.json": ("npm", "semver", _npm),
+    "tauri.conf.json": ("tauri", "semver", _tauri),
+    "Chart.yaml": ("helm", "semver", _helm),
+    "CITATION.cff": ("citation", "semver", _citation),
+}
 ```
 
 ## File: src/gitversioned/logging.py
@@ -5051,9 +5436,11 @@ from typing import Literal
 
 from gitversioned.errors import ConfigError
 
-__all__ = ["Level", "PreKind", "Standard", "Version"]
+__all__ = ["BuildType", "Level", "LevelName", "PreKind", "Standard", "Version"]
 
+BuildType = Literal["release", "dev", "nightly"]
 Level = Literal["major", "minor", "patch"]
+LevelName = Literal["major", "minor", "patch", "none"]
 PreKind = Literal["alpha", "beta", "rc"]
 Standard = Literal["pep440", "semver"]
 
@@ -5327,9 +5714,7 @@ Example:
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import subprocess  # noqa: S404
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -5337,6 +5722,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from gitversioned import environment
 from gitversioned.compat import tomllib
 from gitversioned.errors import CheckFailedError, EnvironmentProblemError
 
@@ -5420,27 +5806,17 @@ def registries(config: Config, package: str | None = None) -> list[str]:
     return found
 
 
-def _run(
-    command: list[str], cwd: Path, *, what: str
-) -> subprocess.CompletedProcess[str]:
+def _run(command: list[str], cwd: Path, *, what: str) -> None:
     """Run one tool, failing with its output when it fails."""
-    tool = shutil.which(command[0])
-    if tool is None:
-        raise EnvironmentProblemError(f"{what} needs `{command[0]}` on PATH.")
     logger.info("running {}", " ".join(command))
-    result = subprocess.run(  # noqa: S603
-        [tool, *command[1:]],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()[-5:]
+    done = environment.run(command, cwd)
+    if done is None:
+        raise EnvironmentProblemError(f"{what} needs `{command[0]}` on PATH.")
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip().splitlines()[-5:]
         raise CheckFailedError(
-            f"`{' '.join(command)}` failed ({result.returncode}): " + " ".join(detail)
+            f"`{' '.join(command)}` failed ({done.returncode}): " + " ".join(detail)
         )
-    return result
 
 
 def _pypi(folder: Path, dry_run: bool) -> tuple[list[list[str]], list[Path]]:
@@ -5549,19 +5925,14 @@ def semver_breaks(config: Config, baseline: str) -> bool:
     """
     if not (config.root / "Cargo.toml").is_file():
         return False
-    cargo = shutil.which("cargo")
-    if cargo is None:
-        raise EnvironmentProblemError("semver_checks needs `cargo` on PATH.")
-    command = [cargo, "semver-checks", "--workspace", "--baseline-rev", baseline]
     logger.info("running cargo semver-checks --baseline-rev {}", baseline)
-    result = subprocess.run(  # noqa: S603
-        command,
-        cwd=config.root,
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "CARGO_TERM_COLOR": "never"},
+    result = environment.run(
+        ["cargo", "semver-checks", "--workspace", "--baseline-rev", baseline],
+        config.root,
+        env={"CARGO_TERM_COLOR": "never"},
     )
+    if result is None:
+        raise EnvironmentProblemError("semver_checks needs `cargo` on PATH.")
     output = result.stdout + result.stderr
     if result.returncode != 0 and "no such command" in output:
         raise EnvironmentProblemError(
@@ -5600,14 +5971,13 @@ Example:
 from __future__ import annotations
 
 import fnmatch
-import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from loguru import logger
 
-from gitversioned import forges, git
+from gitversioned import environment, forges, git
 from gitversioned.changelog import (
     MIGRATIONS,
     Entry,
@@ -5623,7 +5993,6 @@ from gitversioned.checks import check_tag
 from gitversioned.commits import (
     LEVEL_RANK,
     BumpPlan,
-    env_bump,
     level_text,
     next_version,
     parse_subject,
@@ -5637,7 +6006,7 @@ from gitversioned.errors import (
     NothingToReleaseError,
 )
 from gitversioned.forges import PullRequest
-from gitversioned.model import Version
+from gitversioned.model import Level, Version
 from gitversioned.publish import Published, publish, semver_breaks
 from gitversioned.resolve import (
     Resolved,
@@ -5657,7 +6026,6 @@ __all__ = [
     "forge_release",
     "maintenance_branch",
     "open_release_pr",
-    "package_context",
     "plan_release",
     "publish_release",
     "tag_release",
@@ -5667,7 +6035,7 @@ __all__ = [
 RELEASE_BRANCH = "release/next"
 RELEASE_LABEL = "release"
 RC_LABEL = "release:rc"
-_BUMP_LABELS = {
+_BUMP_LABELS: dict[str, Level] = {
     "release:major": "major",
     "release:minor": "minor",
     "release:patch": "patch",
@@ -5707,23 +6075,6 @@ class ReleasePlan:
     branch: str = RELEASE_BRANCH
     base: str = "main"
     consumed: list[str] = field(default_factory=list)
-
-
-def package_context(config: Config, package: str | None) -> tuple[str, str | None]:
-    """
-    Work out the tag template and commit scope for the repository or a package.
-
-    :param config: The loaded configuration.
-    :param package: Package name from ``[packages]``, or ``None``.
-    :return: The tag template and the folder whose commits count.
-    :raises ConfigError: If the package is unknown.
-    """
-    if package is None:
-        return config.tag, None
-    item = config.package(package)
-    if item.tag is None:
-        return config.tag, None
-    return item.tag, item.path
 
 
 def changelog_path(config: Config, package: str | None) -> str | None:
@@ -5780,9 +6131,9 @@ def _pull_requests(
 
 def _label_bump(
     commits: list[git.Commit], requests: dict[int, PullRequest]
-) -> str | None:
+) -> Level | None:
     """Return the highest bump level asked for by pull request labels."""
-    best: str | None = None
+    best: Level | None = None
     for commit in commits:
         parsed = parse_subject(commit.subject)
         request = requests.get(parsed.pr) if parsed and parsed.pr else None
@@ -5808,7 +6159,7 @@ def _overrides(
         return version, bump, "VERSION"
     if bump is not None:
         return None, bump, "--bump"
-    from_env = env_bump()
+    from_env = environment.bump_override()
     if from_env:
         return from_env, None, "GITVERSIONED__BUMP"
     if labelled:
@@ -5872,13 +6223,7 @@ def maintenance_branch(config: Config, branch: str | None) -> bool:
 
 def _current_branch(repo: git.Repo) -> str | None:
     """The branch being released, also on a detached CI checkout."""
-    return (
-        repo.branch()
-        or os.environ.get("GITHUB_HEAD_REF")
-        or os.environ.get("GITHUB_REF_NAME")
-        or os.environ.get("CI_COMMIT_REF_NAME")
-        or None
-    )
+    return repo.branch() or environment.ci_branch()
 
 
 def _check_line(branch: str, target: Version) -> None:
@@ -5944,9 +6289,9 @@ def plan_release(  # noqa: PLR0913, PLR0914
     """
     repo = _require_repo(config)
     _require_own_tag(config, package)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
-    forge = forges.current(config)
+    forge = forges.current(config, repo)
 
     merged = repo.tags_merged()
     tags = release_tags(template, list(merged))
@@ -5987,14 +6332,19 @@ def plan_release(  # noqa: PLR0913, PLR0914
     maintained = maintenance_branch(config, branch) and branch != config.branch
     if maintained and branch:
         _check_line(branch, target)
-    style = replace(Style.from_config(config), pr_path=forge.pr_path)
+    style = replace(
+        Style.from_config(config),
+        pr_path=forge.pr_path,
+        pr_sign=forge.pr_sign,
+        compare_path=forge.compare_path,
+    )
     entries = _merge_entries(
         carried_entries(
             _changelog_text(config, package), target, (*style.kinds, MIGRATIONS)
         ),
-        entries_from_commits(changes + since_final, requests, style),
+        entries_from_commits([*changes, *since_final], requests, style),
     )
-    day = git.build_time().strftime("%Y-%m-%d")
+    day = environment.build_time().strftime("%Y-%m-%d")
     name = tag_name(template, target)
     prefix = f"release({package})" if package else "release"
     why = "cargo semver-checks" if broke else "commits"
@@ -6227,7 +6577,7 @@ def tag_release(
     """
     repo = _require_repo(config)
     _require_own_tag(config, package)
-    template, _scope = package_context(config, package)
+    template, _scope = config.tag_and_scope(package)
     if version is not None:
         name = tag_name(template, Version.parse(version))
     else:
@@ -6274,7 +6624,7 @@ def _tag_at_head(
     config: Config, repo: git.Repo, package: str | None
 ) -> tuple[str, Version]:
     """Find the release tag that points at ``HEAD``."""
-    template, _scope = package_context(config, package)
+    template, _scope = config.tag_and_scope(package)
     output = repo.git("tag", "--points-at", "HEAD", check=False)
     names: list[str] = output.split() if output else []
     found = release_tags(template, names)
@@ -6311,7 +6661,7 @@ def forge_release(
         logger.warning(
             "no {} release created for the tag: it needs {}",
             forge.title,
-            forge.cli,
+            forge.needs,
         )
         return None
     repo = _require_repo(config)
@@ -6373,59 +6723,33 @@ Example:
 from __future__ import annotations
 
 import importlib
-import os
 import re
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from pathlib import Path
-from typing import Literal, cast, get_args
 
 from loguru import logger
 
-from gitversioned import git
+from gitversioned import environment, git
 from gitversioned.changes import change_commits
 from gitversioned.commits import BumpPlan, next_version, plan_bump
-from gitversioned.config import ENV_PREFIX, Config
+from gitversioned.config import Config
 from gitversioned.errors import (
     ConfigError,
     EnvironmentProblemError,
     NothingToReleaseError,
 )
-from gitversioned.model import Version
+from gitversioned.model import BuildType, Version
 from gitversioned.targets import all_targets, only_version_changed
 
 __all__ = [
-    "BuildType",
     "Resolved",
-    "env_build_type",
     "latest_tag",
     "match_tag",
-    "own_tag_folders",
     "release_tags",
     "resolve",
     "tag_name",
 ]
-
-BuildType = Literal["release", "dev", "nightly"]
-
-
-def env_build_type() -> BuildType | None:
-    """
-    Read the ``GITVERSIONED__TYPE`` override, which build plugins honour too.
-
-    :return: ``release``, ``dev`` or ``nightly``, or ``None`` when unset.
-    :raises ConfigError: When the variable holds another value.
-    """
-    value = os.environ.get(f"{ENV_PREFIX}TYPE", "").strip().lower()
-    if not value:
-        return None
-    if value not in get_args(BuildType):
-        raise ConfigError(
-            f"{ENV_PREFIX}TYPE must be release, dev or nightly, not {value!r}."
-        )
-    return cast("BuildType", value)
-
 
 _SHORT_SHA = 7
 
@@ -6554,22 +6878,9 @@ def latest_tag(tags: dict[str, Version]) -> str | None:
     return max(tags, key=lambda name: tags[name].sort_key(), default=None)
 
 
-def own_tag_folders(config: Config) -> list[Path]:
-    """
-    List the folders of packages that carry their own tags.
-
-    Commits that only touch these folders belong to the package's releases, not
-    to the repository's.
-
-    :param config: The loaded configuration.
-    :return: Absolute package folders.
-    """
-    return config.own_tag_folders()
-
-
 def _problem(message: str, warnings: list[str]) -> None:
     """Fail in CI, warn elsewhere."""
-    if git.is_ci():
+    if environment.is_ci():
         raise EnvironmentProblemError(message)
     logger.warning(message)
     warnings.append(message)
@@ -6596,7 +6907,7 @@ def _shape(
     else:
         target = base.bump(rule)
     stamp = resolved.date if config.date == "commit" and resolved.date else None
-    stamp = stamp or git.build_time()
+    stamp = stamp or environment.build_time()
     number = int(stamp.strftime("%Y%m%d"))
     template = config.formats.get(build_type)  # type: ignore[call-overload]
     if template:
@@ -6703,7 +7014,7 @@ def resolve(
     :return: The resolved version and how it was reached.
     :raises EnvironmentProblemError: In CI, when no trustworthy version exists.
     """
-    build_type = build_type or env_build_type()
+    build_type = build_type or environment.build_type_override()
     template = tag_template or config.tag
     source, note = "pin", ""
     pinned = pin
@@ -6782,11 +7093,7 @@ def _source_version(config: Config) -> tuple[str, str, str] | None:
     if setting in ("branch", "commit"):
         repo = git.Repo.open(config.root)
         if setting == "branch":
-            text = (
-                (repo.branch() if repo else None)
-                or os.environ.get("GITHUB_HEAD_REF", "")
-                or os.environ.get("GITHUB_REF_NAME", "")
-            )
+            text = (repo.branch() if repo else None) or environment.ci_branch()
         else:
             text = repo.subject() if repo else ""
         found = _SOURCE_VERSION_RE.search(text or "")
@@ -6855,7 +7162,7 @@ def _resolve_with_git(  # noqa: PLR0913
         branch=repo.branch(),
     )
     scope = (config.root / path_scope) if path_scope else None
-    excluded = [] if scope else own_tag_folders(config)
+    excluded = [] if scope else config.own_tag_folders()
     since: str | None = None
     best = latest_tag(tags)
     if best is not None:
@@ -7144,26 +7451,18 @@ import difflib
 import fnmatch
 import re
 import string
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from gitversioned import git
+from gitversioned import environment, git, locators
 from gitversioned.compat import tomllib
 from gitversioned.config import Config, TargetConfig
-from gitversioned.editors import (
-    json_span,
-    json_spans,
-    read_exact,
-    toml_span,
-    toml_table_spans,
-    write_exact,
-    yaml_span,
-)
+from gitversioned.editors import json_span, read_exact, toml_span, write_exact
 from gitversioned.errors import ConfigError
+from gitversioned.locators import Locator
 from gitversioned.model import Standard
 
 if TYPE_CHECKING:
@@ -7171,7 +7470,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Change",
-    "Span",
     "Target",
     "all_targets",
     "discover",
@@ -7198,44 +7496,6 @@ _SKIP_DIRS = {
     "vendor",
     "third_party",
 }
-_DOCKER_LABEL = re.compile(
-    r"""org\.opencontainers\.image\.version\s*=\s*(?P<q>["']?)(?P<value>[^"'\s\\]+)(?P=q)"""
-)
-_NPM_DEPENDENCY_TABLES = (
-    "dependencies",
-    "devDependencies",
-    "peerDependencies",
-    "optionalDependencies",
-)
-_NPM_SINGLE_VERSION = re.compile(r"^[\^~=]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
-_DEPENDENCY_DEPTH = 2
-_CARGO_DEP_TABLE = re.compile(r"(^|\.)(dev-|build-)?dependencies$")
-_INLINE_VERSION = re.compile(r"""\bversion\s*=\s*(?P<q>["'])(?P<value>[^"']*)(?P=q)""")
-_INLINE_PATH = re.compile(r"\bpath\s*=")
-_LOCK_ENTRY = re.compile(
-    r'\[\[package\]\]\s*\nname = "(?P<name>[^"]+)"\s*\nversion = "(?P<value>[^"]+)"'
-)
-
-
-@dataclass(frozen=True)
-class Span:
-    """
-    One value to replace inside a file.
-
-    :param kind: ``version`` for a version, ``req`` for a dependency requirement
-        whose operator is kept, ``date`` for a release date.
-    :param start: First character of the value.
-    :param end: One past the last character.
-    """
-
-    kind: str
-    start: int
-    end: int
-
-
-def _no_spans(text: str) -> list[Span]:  # noqa: ARG001
-    """Locate nothing; the default for a generated file."""
-    return []
 
 
 @dataclass
@@ -7255,7 +7515,7 @@ class Target:
     kind: str
     standard: Standard
     commit: bool
-    locate: Callable[[str], list[Span]] = field(default=_no_spans, repr=False)
+    locate: Locator = field(default=locators.nothing, repr=False)
     generated: bool = False
 
     def current(self, text: str) -> str | None:
@@ -7281,12 +7541,11 @@ class Target:
         for span in sorted(
             self.locate(text), key=lambda item: item.start, reverse=True
         ):
-            if span.kind.startswith("add-"):
-                key = span.kind.removeprefix("add-")
-                value = values.get(key)
+            if span.insert:
+                value = values.get(span.kind)
                 if value is None:
                     continue
-                name = "date-released" if key == "date" else key
+                name = "date-released" if span.kind == "date" else span.kind
                 lead = "" if not text or text.endswith("\n") else "\n"
                 text = (
                     f'{text[: span.start]}{lead}{name}: "{value}"\n{text[span.end :]}'
@@ -7323,189 +7582,9 @@ class Change:
     written: bool
 
 
-def _spans(kind: str, *found: tuple[int, int] | None) -> list[Span]:
-    """Wrap raw spans, dropping the ones that were not found."""
-    return [Span(kind, span[0], span[1]) for span in found if span is not None]
-
-
-def _cargo_locate(text: str) -> list[Span]:
-    """Locate the package version and the versions of path dependencies."""
-    spans = _spans(
-        "version",
-        toml_span(text, ["package", "version"]),
-        toml_span(text, ["workspace", "package", "version"]),
-    )
-    for name, start, end in toml_table_spans(text):
-        parent, _, leaf = name.rpartition(".")
-        if _CARGO_DEP_TABLE.search(name):
-            offset = start
-            for line in text[start:end].splitlines(keepends=True):
-                match = _INLINE_VERSION.search(line)
-                if match and _INLINE_PATH.search(line):
-                    spans.append(
-                        Span(
-                            "req",
-                            offset + match.start("value"),
-                            offset + match.end("value"),
-                        )
-                    )
-                offset += len(line)
-        elif leaf and _CARGO_DEP_TABLE.search(parent):
-            body = text[start:end]
-            match = re.search(
-                r"""(?m)^\s*version\s*=\s*(["'])(?P<value>[^"']*)\1""", body
-            )
-            if match and re.search(r"(?m)^\s*path\s*=", body):
-                spans.append(
-                    Span(
-                        "req", start + match.start("value"), start + match.end("value")
-                    )
-                )
-    return spans
-
-
-def _lock_locate(names: set[str]) -> Callable[[str], list[Span]]:
-    """Build a locator for the lock entries of the workspace's own crates."""
-
-    def locate(text: str) -> list[Span]:
-        return [
-            Span("version", match.start("value"), match.end("value"))
-            for match in _LOCK_ENTRY.finditer(text)
-            if match["name"] in names
-        ]
-
-    return locate
-
-
-def _keyed_locate(path: Path, key: str) -> Callable[[str], list[Span]]:
-    """Build a locator for a dotted key in a TOML, JSON or YAML file."""
-    parts = key.split(".")
-    suffix = path.suffix.lower()
-    if suffix == ".toml":
-        return lambda text: _spans("version", toml_span(text, parts))
-    if suffix == ".json":
-        return lambda text: _spans("version", json_span(text, parts))
-    if suffix in (".yaml", ".yml", ".cff"):
-        return lambda text: _spans("version", yaml_span(text, parts))
-    raise ConfigError(
-        f"target {path.name}: `key` works for .toml, .json, .yaml and .yml files. "
-        "Use `pattern` for other files."
-    )
-
-
-def _pattern_locate(path: Path, pattern: str) -> Callable[[str], list[Span]]:
-    """Build a locator from a regular expression with a ``version`` group."""
-    try:
-        compiled = re.compile(pattern, re.MULTILINE)
-    except re.error as error:
-        raise ConfigError(f"target {path.name}: invalid pattern: {error}") from error
-    if "version" not in compiled.groupindex:
-        raise ConfigError(f"target {path.name}: pattern needs a (?P<version>...) group")
-    return lambda text: [
-        Span("version", match.start("version"), match.end("version"))
-        for match in compiled.finditer(text)
-    ]
-
-
-def _pyproject_locate(text: str) -> list[Span]:
-    """Locate a static ``[project] version``."""
-    return _spans("version", toml_span(text, ["project", "version"]))
-
-
-def _npm_locate(text: str) -> list[Span]:
-    """Locate the top-level ``version`` of a package.json file."""
-    return _spans("version", json_span(text, ["version"]))
-
-
-def _npm_workspace_locate(names: set[str]) -> Callable[[str], list[Span]]:
-    """
-    Build a locator for a package.json in a repository with several packages.
-
-    Besides the package's own version it finds dependencies on the other
-    packages of the repository that name a single version (``1.2.0``,
-    ``^1.2.0``, ``~1.2.0``), so they follow a release as Cargo path
-    dependencies do. ``workspace:`` and ``*`` ranges are left alone.
-
-    :param names: Names of the npm packages in the repository.
-    :return: The locator.
-    """
-
-    def locate(text: str) -> list[Span]:
-        spans = _npm_locate(text)
-        for path, (start, end) in json_spans(text).items():
-            if (
-                len(path) == _DEPENDENCY_DEPTH
-                and path[0] in _NPM_DEPENDENCY_TABLES
-                and path[1] in names
-                and _NPM_SINGLE_VERSION.match(text[start:end])
-            ):
-                spans.append(Span("req", start, end))
-        return spans
-
-    return locate
-
-
-def _tauri_locate(text: str) -> list[Span]:
-    """Locate the version of a Tauri config, in either schema."""
-    return _spans("version", json_span(text, ["version"])) or _spans(
-        "version", json_span(text, ["package", "version"])
-    )
-
-
-def _helm_locate(text: str) -> list[Span]:
-    """Locate the chart version and the application version."""
-    return _spans(
-        "version", yaml_span(text, ["version"]), yaml_span(text, ["appVersion"])
-    )
-
-
-def _citation_locate(text: str) -> list[Span]:
-    """Locate the version and the release date of a citation file."""
-    spans = _spans("version", yaml_span(text, ["version"])) + _spans(
-        "date", yaml_span(text, ["date-released"])
-    )
-    kinds = {span.kind for span in spans}
-    # A citation file may leave both keys to the release: they are added at the
-    # end, version first, so GitHub's citation names the latest release.
-    if "date" not in kinds:
-        spans.append(Span("add-date", len(text), len(text)))
-    if "version" not in kinds:
-        spans.append(Span("add-version", len(text), len(text)))
-    return spans
-
-
-def _docker_locate(text: str) -> list[Span]:
-    """Locate a literal OCI version label, skipping build argument references."""
-    return [
-        Span("version", match.start("value"), match.end("value"))
-        for match in _DOCKER_LABEL.finditer(text)
-        if not match["value"].startswith("$")
-    ]
-
-
-_NAMED: dict[str, tuple[str, Standard, Callable[[str], list[Span]]]] = {
-    "pyproject.toml": ("pyproject", "pep440", _pyproject_locate),
-    "Cargo.toml": ("cargo", "semver", _cargo_locate),
-    "package.json": ("npm", "semver", _npm_locate),
-    "tauri.conf.json": ("tauri", "semver", _tauri_locate),
-    "Chart.yaml": ("helm", "semver", _helm_locate),
-    "CITATION.cff": ("citation", "semver", _citation_locate),
-}
-
-
-def _is_dockerfile(name: str) -> bool:
-    """Tell whether a file name is a Dockerfile."""
-    return any(
-        name == base or name.startswith(f"{base}.") or name.endswith(f".{base}")
-        for base in ("Dockerfile", "Containerfile")
-    )
-
-
 def _by_name(path: Path) -> Target | None:
     """Build the target for a file recognised by its name."""
-    if _is_dockerfile(path.name):
-        return Target(path, "dockerfile", "semver", True, _docker_locate)
-    found = _NAMED.get(path.name)
+    found = locators.for_file(path)
     if found is None:
         return None
     kind, standard, locate = found
@@ -7544,10 +7623,10 @@ def _listed(config: Config, entry: TargetConfig) -> Target:
     path = (config.root / entry.path).resolve()
     if entry.pattern:
         target = Target(
-            path, "pattern", "semver", True, _pattern_locate(path, entry.pattern)
+            path, "pattern", "semver", True, locators.by_pattern(path, entry.pattern)
         )
     elif entry.key:
-        target = Target(path, "key", "semver", True, _keyed_locate(path, entry.key))
+        target = Target(path, "key", "semver", True, locators.by_key(path, entry.key))
     else:
         named = _by_name(path)
         if named is None:
@@ -7574,7 +7653,7 @@ def _candidates(config: Config, base: Path) -> list[Path]:
     for path in files:
         # Only files discovery recognises by name are worth resolving: a large
         # repository lists far more files than it has manifests.
-        if path.name not in _NAMED and not _is_dockerfile(path.name):
+        if not locators.is_known(path.name):
             continue
         try:
             relative = path.resolve().relative_to(resolved_base)
@@ -7687,7 +7766,7 @@ def _discovered(paths: list[Path], base: Path) -> list[Target]:
                 "cargo-lock",
                 "semver",
                 True,
-                _lock_locate(crate_names),
+                locators.cargo_lock(crate_names),
             )
             for folder in lock_dirs
         )
@@ -7706,7 +7785,7 @@ def _link_npm_packages(targets: list[Target]) -> None:
     if len(names) > 1:
         for target in targets:
             if target.kind == "npm":
-                target.locate = _npm_workspace_locate(names)
+                target.locate = locators.npm_workspace(names)
 
 
 def _npm_name(path: Path) -> str | None:
@@ -7841,7 +7920,7 @@ def _values(target: Target, resolved: Resolved) -> dict[str, str]:
     requirement = dataclasses.replace(resolved.version, local=None, post=None)
     values = {"version": rendered, "req": requirement.render(target.standard)}
     if resolved.type == "release":
-        day = git.build_time()
+        day = environment.build_time()
         values["date"] = day.strftime("%Y-%m-%d")
     return values
 
@@ -7927,7 +8006,7 @@ def _relative(path: Path, root: Path) -> str:
 def _same_but_for_spans(target: Target, head: str, work: str) -> bool:
     """Tell whether two versions of a file differ only inside located values."""
     head_spans = sorted(target.locate(head), key=lambda item: item.start)
-    if any(span.kind.startswith("add-") for span in head_spans):
+    if any(span.insert for span in head_spans):
         # Keys the stamp added to a citation file are the only allowed change.
         added = re.compile(r'(?m)^(?:version|date-released): "[^"\n]*"\n?')
         return added.sub("", work).rstrip("\n") == head.rstrip("\n")
@@ -8015,7 +8094,6 @@ from gitversioned.config import Config, load_config
 from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
-from gitversioned.release import package_context
 from gitversioned.resolve import Resolved, resolve
 from gitversioned.targets import Change, python_module, render_version_module
 
@@ -8055,7 +8133,7 @@ def resolve_for_build(
     build_root = Path(root).resolve()
     config = load_config(build_root)
     package = build_package(config, build_root)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
     changes: list[Change] = []
     module = python_module(build_root / "pyproject.toml") if write else None
@@ -8200,7 +8278,6 @@ from typing import Any
 from gitversioned.config import load_config
 from gitversioned.editors import read_exact, write_exact
 from gitversioned.plugins import build_package
-from gitversioned.release import package_context
 from gitversioned.resolve import resolve
 from gitversioned.targets import discover, stamp
 
@@ -8227,7 +8304,7 @@ def stamped(root: Path | None = None) -> Generator[str]:
     build_root = (root or Path.cwd()).resolve()
     config = load_config(build_root)
     package = build_package(config, build_root)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
     own_tag = package is not None and config.packages[package].tag is not None
     scoped = package if own_tag else None

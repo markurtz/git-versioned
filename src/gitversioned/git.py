@@ -32,21 +32,18 @@ Example:
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loguru import logger
+from gitversioned import environment
 
 __all__ = [
     "ArchiveInfo",
     "Commit",
     "Repo",
-    "build_time",
-    "is_ci",
     "read_archive",
     "read_sdist_version",
     "run",
@@ -59,28 +56,6 @@ _STATUS_PREFIX = 3
 _DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<sha>[0-9a-f]+)$")
 
 
-def is_ci() -> bool:
-    """
-    :return: True when a CI system is detected through the ``CI`` variable.
-    """
-    return os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
-
-
-def build_time() -> datetime:
-    """
-    The time of this build, for build dates and release dates.
-
-    ``SOURCE_DATE_EPOCH`` (https://reproducible-builds.org/specs/source-date-epoch/)
-    fixes it, so a rebuild of the same source gives the same version and changelog.
-
-    :return: The current time in UTC, or the time ``SOURCE_DATE_EPOCH`` names.
-    """
-    epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
-    if epoch.isdigit():
-        return datetime.fromtimestamp(int(epoch), tz=timezone.utc)
-    return datetime.now(tz=timezone.utc)
-
-
 def run(args: list[str], cwd: Path, *, check: bool = True) -> str | None:
     """
     Run a git command and return its output.
@@ -88,28 +63,23 @@ def run(args: list[str], cwd: Path, *, check: bool = True) -> str | None:
     :param args: Arguments after ``git``.
     :param cwd: Folder to run in.
     :param check: When False, a failing command returns ``None`` instead of raising.
-    :return: Standard output without the trailing newline, or ``None`` on failure
+    :returns: Standard output without the trailing newline, or ``None`` on failure
         when ``check`` is False.
+    :raises FileNotFoundError: If git is not installed and ``check`` is True.
     :raises subprocess.CalledProcessError: If the command fails and ``check`` is True.
     """
-    logger.debug(f"git {' '.join(args)}")
-    try:
-        result = subprocess.run(  # noqa: S603
-            ["git", *args],  # noqa: S607
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=check,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except FileNotFoundError:
+    done = environment.run(["git", *args], cwd)
+    if done is None:
         if check:
-            raise
+            raise FileNotFoundError("git")
         return None
-    if result.returncode != 0:
+    if done.returncode != 0:
+        if check:
+            raise subprocess.CalledProcessError(
+                done.returncode, done.args, done.stdout, done.stderr
+            )
         return None
-    return result.stdout.rstrip("\n")
+    return done.stdout.rstrip("\n")
 
 
 @dataclass(frozen=True)
@@ -117,19 +87,14 @@ class Commit:
     """
     One commit as the changelog and the bump rules need it.
 
-    :param sha: Full commit hash; empty for a change file.
+    :param sha: Full commit hash.
     :param subject: First line of the message.
     :param body: Rest of the message.
-    :param level: A bump level that replaces the one the subject gives, set by a
-        change file's ``bump``; ``none`` asks for no release.
-    :param path: The change file this entry came from, if any.
     """
 
     sha: str
     subject: str
     body: str = ""
-    level: str | None = None
-    path: str | None = None
 
 
 @dataclass(frozen=True)

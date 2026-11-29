@@ -38,9 +38,7 @@ Example:
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import subprocess  # noqa: S404
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +46,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from gitversioned import environment
 from gitversioned.compat import tomllib
 from gitversioned.errors import CheckFailedError, EnvironmentProblemError
 
@@ -131,27 +130,17 @@ def registries(config: Config, package: str | None = None) -> list[str]:
     return found
 
 
-def _run(
-    command: list[str], cwd: Path, *, what: str
-) -> subprocess.CompletedProcess[str]:
+def _run(command: list[str], cwd: Path, *, what: str) -> None:
     """Run one tool, failing with its output when it fails."""
-    tool = shutil.which(command[0])
-    if tool is None:
-        raise EnvironmentProblemError(f"{what} needs `{command[0]}` on PATH.")
     logger.info("running {}", " ".join(command))
-    result = subprocess.run(  # noqa: S603
-        [tool, *command[1:]],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()[-5:]
+    done = environment.run(command, cwd)
+    if done is None:
+        raise EnvironmentProblemError(f"{what} needs `{command[0]}` on PATH.")
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip().splitlines()[-5:]
         raise CheckFailedError(
-            f"`{' '.join(command)}` failed ({result.returncode}): " + " ".join(detail)
+            f"`{' '.join(command)}` failed ({done.returncode}): " + " ".join(detail)
         )
-    return result
 
 
 def _pypi(folder: Path, dry_run: bool) -> tuple[list[list[str]], list[Path]]:
@@ -260,19 +249,14 @@ def semver_breaks(config: Config, baseline: str) -> bool:
     """
     if not (config.root / "Cargo.toml").is_file():
         return False
-    cargo = shutil.which("cargo")
-    if cargo is None:
-        raise EnvironmentProblemError("semver_checks needs `cargo` on PATH.")
-    command = [cargo, "semver-checks", "--workspace", "--baseline-rev", baseline]
     logger.info("running cargo semver-checks --baseline-rev {}", baseline)
-    result = subprocess.run(  # noqa: S603
-        command,
-        cwd=config.root,
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "CARGO_TERM_COLOR": "never"},
+    result = environment.run(
+        ["cargo", "semver-checks", "--workspace", "--baseline-rev", baseline],
+        config.root,
+        env={"CARGO_TERM_COLOR": "never"},
     )
+    if result is None:
+        raise EnvironmentProblemError("semver_checks needs `cargo` on PATH.")
     output = result.stdout + result.stderr
     if result.returncode != 0 and "no such command" in output:
         raise EnvironmentProblemError(

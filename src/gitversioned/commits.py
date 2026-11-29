@@ -31,22 +31,20 @@ Example:
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
 
 from gitversioned.errors import ConfigError, NothingToReleaseError
 from gitversioned.git import Commit
-from gitversioned.model import Level, Version
+from gitversioned.model import Level, LevelName, Version
 
 __all__ = [
     "LEVEL_RANK",
     "NO_RELEASE_TYPES",
     "BumpPlan",
+    "ChangeCommit",
     "ParsedCommit",
-    "env_bump",
     "level_of",
     "level_text",
     "next_version",
@@ -56,7 +54,7 @@ __all__ = [
 ]
 
 NO_RELEASE_TYPES: frozenset[str] = frozenset({"chore", "ci", "test", "release"})
-LEVEL_RANK: dict[str, int] = {"patch": 1, "minor": 2, "major": 3}
+LEVEL_RANK: dict[Level, int] = {"patch": 1, "minor": 2, "major": 3}
 
 _SUBJECT_RE = re.compile(
     r"^(?P<type>[A-Za-z][A-Za-z0-9-]*)"
@@ -87,6 +85,23 @@ class ParsedCommit:
     subject: str
     pr: int | None = None
     sha: str | None = None
+
+
+@dataclass(frozen=True)
+class ChangeCommit(Commit):
+    """
+    A change file, shaped like a commit for the bump rules and the changelog.
+
+    :param sha: Always empty: a change file is not a commit.
+    :param subject: The change as a Conventional Commit subject.
+    :param body: Always empty.
+    :param level: A bump level that replaces the one the subject gives, set by
+        the file's ``bump``; ``none`` asks for no release.
+    :param path: The change file, relative to the project root.
+    """
+
+    level: LevelName | None = None
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -146,7 +161,7 @@ def pr_number(subject: str) -> int | None:
 def level_of(
     parsed: ParsedCommit | None,
     subject: str = "",
-    levels: Mapping[str, str] | None = None,
+    levels: Mapping[str, LevelName] | None = None,
 ) -> Level | None:
     """
     Decide the level one commit asks for.
@@ -163,7 +178,7 @@ def level_of(
         return "major"
     chosen = (levels or {}).get(parsed.type)
     if chosen is not None:
-        return None if chosen == "none" else cast("Level", chosen)
+        return None if chosen == "none" else chosen
     if parsed.type == "feat":
         return "minor"
     if parsed.type in NO_RELEASE_TYPES:
@@ -172,8 +187,8 @@ def level_of(
 
 
 def plan_bump(
-    commits: list[Commit],
-    levels: Mapping[str, str] | None = None,
+    commits: Sequence[Commit],
+    levels: Mapping[str, LevelName] | None = None,
     *,
     shift: bool = True,
 ) -> BumpPlan:
@@ -189,8 +204,8 @@ def plan_bump(
     reasons: list[tuple[Level | None, Commit]] = []
     best: Level | None = None
     for commit in commits:
-        if commit.level is not None:
-            level = None if commit.level == "none" else cast("Level", commit.level)
+        if isinstance(commit, ChangeCommit) and commit.level is not None:
+            level = None if commit.level == "none" else commit.level
         else:
             level = level_of(
                 parse_subject(commit.subject, commit.body), commit.subject, levels
@@ -201,7 +216,7 @@ def plan_bump(
     return BumpPlan(level=best, reasons=tuple(reasons), shift=shift)
 
 
-def level_text(level: str, current: Version | None, *, shift: bool = True) -> str:
+def level_text(level: Level, current: Version | None, *, shift: bool = True) -> str:
     """
     Name a commit-derived level, noting the shift below 1.0.
 
@@ -215,18 +230,11 @@ def level_text(level: str, current: Version | None, *, shift: bool = True) -> st
     return f"{level}, a {_shift(level, current, shift=shift)} below 1.0.0"
 
 
-def _shift(level: str, current: Version, *, shift: bool = True) -> str:
+def _shift(level: Level, current: Version, *, shift: bool = True) -> Level:
     """Shift a commit-derived level down by one for a version below 1.0."""
     if current.major > 0 or not shift:
         return level
-    return {"major": "minor", "minor": "patch", "patch": "patch"}[level]
-
-
-def env_bump() -> str | None:
-    """
-    :return: The ``GITVERSIONED__BUMP`` override, a level or a version, if set.
-    """
-    return os.environ.get("GITVERSIONED__BUMP", "").strip() or None
+    return "minor" if level == "major" else "patch"
 
 
 def next_version(

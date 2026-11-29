@@ -48,8 +48,8 @@ from gitversioned.commits import (
     pr_number,
 )
 from gitversioned.errors import ConfigError
+from gitversioned.forges import PullRequest
 from gitversioned.git import Commit
-from gitversioned.github import PullRequest
 from gitversioned.model import Version
 
 if TYPE_CHECKING:
@@ -129,12 +129,16 @@ class Style:
     :param sections: Heading per commit type; ``False`` hides the type.
     :param template: A ``string.Template`` for the whole section, or ``None``.
     :param pr_path: Path segment of a pull request's web address on the forge.
+    :param pr_sign: Sign the forge writes before a pull request number.
+    :param compare_path: Path segment of a comparison between two tags.
     """
 
     layout: str = "kind"
     sections: dict[str, str | bool] = field(default_factory=dict)
     template: str | None = None
     pr_path: str = "pull"
+    pr_sign: str = "#"
+    compare_path: str = "compare"
 
     @classmethod
     def from_config(cls, config: Config) -> Style:
@@ -378,14 +382,12 @@ def render_section(  # noqa: PLR0913
     :return: Markdown ending in a newline.
     """
     style = style or Style()
-    sign = "!" if "merge_requests" in style.pr_path else "#"
-    links = (f"{repo_url}/{style.pr_path}" if repo_url else None, sign)
+    links = (f"{repo_url}/{style.pr_path}" if repo_url else None, style.pr_sign)
     body = _body(entries, style, links)
     migrations = _migrations(entries, links)
     if style.template is not None:
         compare = (
-            f"{repo_url}/{'-/' if style.pr_path.startswith('-/') else ''}"
-            f"compare/{previous}...{tag}"
+            f"{repo_url}/{style.compare_path}/{previous}...{tag}"
             if repo_url and previous and tag
             else ""
         )

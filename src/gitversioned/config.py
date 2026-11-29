@@ -43,12 +43,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from gitversioned import git
 from gitversioned.compat import tomllib
+from gitversioned.environment import ENV_PREFIX, NON_SETTING_OVERRIDES
 from gitversioned.errors import ConfigError
-from gitversioned.model import Version
+from gitversioned.model import LevelName, Version
 
 __all__ = [
     "DEFAULT_TYPES",
-    "ENV_PREFIX",
     "Config",
     "PackageConfig",
     "TargetConfig",
@@ -57,7 +57,6 @@ __all__ = [
     "load_config",
 ]
 
-ENV_PREFIX: Annotated[str, "Prefix of every environment override"] = "GITVERSIONED__"
 DEFAULT_TYPES: Annotated[tuple[str, ...], "Commit types the template allows"] = (
     "feat",
     "fix",
@@ -74,7 +73,6 @@ DEFAULT_TYPES: Annotated[tuple[str, ...], "Commit types the template allows"] = 
 )
 
 BumpBase = Literal["patch", "minor", "major", "next"]
-LevelName = Literal["major", "minor", "patch", "none"]
 Registry = Literal["pypi", "crates", "npm"]
 
 
@@ -231,6 +229,22 @@ class Config(BaseModel):
                 f"{', '.join(self.packages) or 'none configured'}."
             )
         return self.packages[name]
+
+    def tag_and_scope(self, package: str | None) -> tuple[str, str | None]:
+        """
+        Work out the tag template and commit scope for the repository or a package.
+
+        A package with its own ``tag`` is versioned from the commits in its own
+        folder; any other package follows the repository.
+
+        :param package: Package name from ``[packages]``, or ``None``.
+        :returns: The tag template and the folder whose commits count.
+        :raises ConfigError: If the package is unknown.
+        """
+        item = self.package(package) if package is not None else None
+        if item is None or item.tag is None:
+            return self.tag, None
+        return item.tag, item.path
 
     def own_tag_folders(self) -> list[Path]:
         """
@@ -470,7 +484,7 @@ def load_config(
         if not name.startswith(ENV_PREFIX):
             continue
         key = name[len(ENV_PREFIX) :].lower()
-        if key in ("bump", "type"):
+        if key in NON_SETTING_OVERRIDES:
             continue
         if key not in valid:
             # The environment is shared with other tools and older gitversioned

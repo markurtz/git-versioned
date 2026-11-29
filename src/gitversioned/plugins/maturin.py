@@ -36,7 +36,6 @@ from typing import Any
 from gitversioned.config import load_config
 from gitversioned.editors import read_exact, write_exact
 from gitversioned.plugins import build_package
-from gitversioned.release import package_context
 from gitversioned.resolve import resolve
 from gitversioned.targets import discover, stamp
 
@@ -63,7 +62,7 @@ def stamped(root: Path | None = None) -> Generator[str]:
     build_root = (root or Path.cwd()).resolve()
     config = load_config(build_root)
     package = build_package(config, build_root)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
     own_tag = package is not None and config.packages[package].tag is not None
     scoped = package if own_tag else None

@@ -32,13 +32,14 @@ This file provides repository-specific context, setup instructions, executable c
   - `cli.py`: The Typer app and the five commands. `__main__.py` only calls it.
   - `model.py`: `Version`, printed as PEP 440 or SemVer.
   - `config.py`: The settings model (the root keys, `[[targets]]`, `[packages]`), its homes and `GITVERSIONED__KEY` overrides.
+  - `environment.py`: Everything read from environment variables (`CI`, `SOURCE_DATE_EPOCH`, the CI branch, `GITVERSIONED__BUMP` and `__TYPE`) and `run`, the only place a subprocess starts.
   - `git.py`: All git access, the archive file and sdist metadata.
   - `resolve.py`: Resolves the version of a checkout, including the `version` sources and `formats` templates.
   - `commits.py`: Conventional Commit parsing and bump rules (`levels`, `zero_shift`).
   - `changes.py`: Change files in `.changes/`, read, turned into commit-like entries and written by `new`.
-  - `editors.py`, `targets.py`: Locating version values in files, discovery and stamping.
+  - `editors.py`, `locators.py`, `targets.py`: Finding values in TOML, JSON and YAML text, the locator per kind of file, and discovery and stamping.
   - `compat.py`: Imports that differ between Python versions (`tomllib`). Read TOML through it.
-  - `changelog.py`, `github.py`, `forges.py`, `release.py`: Changelog sections and their style, the `gh` CLI wrapper, the GitHub/GitLab/Gitea forge layer, release planning, the release pull request, tagging and the forge release.
+  - `changelog.py`, `forges.py`, `release.py`: Changelog sections and their style, the GitHub (`gh`), GitLab and Gitea forge layer, release planning, the release pull request, tagging and the forge release.
   - `publish.py`: `release --publish` (PyPI, crates.io, npm) and `cargo semver-checks`.
   - `checks.py`: Findings for `check`.
   - `scaffold.py`: The `init` step.

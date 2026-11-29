@@ -33,14 +33,13 @@ Example:
 from __future__ import annotations
 
 import fnmatch
-import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from loguru import logger
 
-from gitversioned import forges, git
+from gitversioned import environment, forges, git
 from gitversioned.changelog import (
     MIGRATIONS,
     Entry,
@@ -56,7 +55,6 @@ from gitversioned.checks import check_tag
 from gitversioned.commits import (
     LEVEL_RANK,
     BumpPlan,
-    env_bump,
     level_text,
     next_version,
     parse_subject,
@@ -70,7 +68,7 @@ from gitversioned.errors import (
     NothingToReleaseError,
 )
 from gitversioned.forges import PullRequest
-from gitversioned.model import Version
+from gitversioned.model import Level, Version
 from gitversioned.publish import Published, publish, semver_breaks
 from gitversioned.resolve import (
     Resolved,
@@ -90,7 +88,6 @@ __all__ = [
     "forge_release",
     "maintenance_branch",
     "open_release_pr",
-    "package_context",
     "plan_release",
     "publish_release",
     "tag_release",
@@ -100,7 +97,7 @@ __all__ = [
 RELEASE_BRANCH = "release/next"
 RELEASE_LABEL = "release"
 RC_LABEL = "release:rc"
-_BUMP_LABELS = {
+_BUMP_LABELS: dict[str, Level] = {
     "release:major": "major",
     "release:minor": "minor",
     "release:patch": "patch",
@@ -140,23 +137,6 @@ class ReleasePlan:
     branch: str = RELEASE_BRANCH
     base: str = "main"
     consumed: list[str] = field(default_factory=list)
-
-
-def package_context(config: Config, package: str | None) -> tuple[str, str | None]:
-    """
-    Work out the tag template and commit scope for the repository or a package.
-
-    :param config: The loaded configuration.
-    :param package: Package name from ``[packages]``, or ``None``.
-    :return: The tag template and the folder whose commits count.
-    :raises ConfigError: If the package is unknown.
-    """
-    if package is None:
-        return config.tag, None
-    item = config.package(package)
-    if item.tag is None:
-        return config.tag, None
-    return item.tag, item.path
 
 
 def changelog_path(config: Config, package: str | None) -> str | None:
@@ -213,9 +193,9 @@ def _pull_requests(
 
 def _label_bump(
     commits: list[git.Commit], requests: dict[int, PullRequest]
-) -> str | None:
+) -> Level | None:
     """Return the highest bump level asked for by pull request labels."""
-    best: str | None = None
+    best: Level | None = None
     for commit in commits:
         parsed = parse_subject(commit.subject)
         request = requests.get(parsed.pr) if parsed and parsed.pr else None
@@ -241,7 +221,7 @@ def _overrides(
         return version, bump, "VERSION"
     if bump is not None:
         return None, bump, "--bump"
-    from_env = env_bump()
+    from_env = environment.bump_override()
     if from_env:
         return from_env, None, "GITVERSIONED__BUMP"
     if labelled:
@@ -305,13 +285,7 @@ def maintenance_branch(config: Config, branch: str | None) -> bool:
 
 def _current_branch(repo: git.Repo) -> str | None:
     """The branch being released, also on a detached CI checkout."""
-    return (
-        repo.branch()
-        or os.environ.get("GITHUB_HEAD_REF")
-        or os.environ.get("GITHUB_REF_NAME")
-        or os.environ.get("CI_COMMIT_REF_NAME")
-        or None
-    )
+    return repo.branch() or environment.ci_branch()
 
 
 def _check_line(branch: str, target: Version) -> None:
@@ -377,9 +351,9 @@ def plan_release(  # noqa: PLR0913, PLR0914
     """
     repo = _require_repo(config)
     _require_own_tag(config, package)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
-    forge = forges.current(config)
+    forge = forges.current(config, repo)
 
     merged = repo.tags_merged()
     tags = release_tags(template, list(merged))
@@ -420,14 +394,19 @@ def plan_release(  # noqa: PLR0913, PLR0914
     maintained = maintenance_branch(config, branch) and branch != config.branch
     if maintained and branch:
         _check_line(branch, target)
-    style = replace(Style.from_config(config), pr_path=forge.pr_path)
+    style = replace(
+        Style.from_config(config),
+        pr_path=forge.pr_path,
+        pr_sign=forge.pr_sign,
+        compare_path=forge.compare_path,
+    )
     entries = _merge_entries(
         carried_entries(
             _changelog_text(config, package), target, (*style.kinds, MIGRATIONS)
         ),
-        entries_from_commits(changes + since_final, requests, style),
+        entries_from_commits([*changes, *since_final], requests, style),
     )
-    day = git.build_time().strftime("%Y-%m-%d")
+    day = environment.build_time().strftime("%Y-%m-%d")
     name = tag_name(template, target)
     prefix = f"release({package})" if package else "release"
     why = "cargo semver-checks" if broke else "commits"
@@ -660,7 +639,7 @@ def tag_release(
     """
     repo = _require_repo(config)
     _require_own_tag(config, package)
-    template, _scope = package_context(config, package)
+    template, _scope = config.tag_and_scope(package)
     if version is not None:
         name = tag_name(template, Version.parse(version))
     else:
@@ -707,7 +686,7 @@ def _tag_at_head(
     config: Config, repo: git.Repo, package: str | None
 ) -> tuple[str, Version]:
     """Find the release tag that points at ``HEAD``."""
-    template, _scope = package_context(config, package)
+    template, _scope = config.tag_and_scope(package)
     output = repo.git("tag", "--points-at", "HEAD", check=False)
     names: list[str] = output.split() if output else []
     found = release_tags(template, names)
@@ -744,7 +723,7 @@ def forge_release(
         logger.warning(
             "no {} release created for the tag: it needs {}",
             forge.title,
-            forge.cli,
+            forge.needs,
         )
         return None
     repo = _require_repo(config)

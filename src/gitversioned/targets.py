@@ -37,26 +37,18 @@ import difflib
 import fnmatch
 import re
 import string
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from gitversioned import git
+from gitversioned import environment, git, locators
 from gitversioned.compat import tomllib
 from gitversioned.config import Config, TargetConfig
-from gitversioned.editors import (
-    json_span,
-    json_spans,
-    read_exact,
-    toml_span,
-    toml_table_spans,
-    write_exact,
-    yaml_span,
-)
+from gitversioned.editors import json_span, read_exact, toml_span, write_exact
 from gitversioned.errors import ConfigError
+from gitversioned.locators import Locator
 from gitversioned.model import Standard
 
 if TYPE_CHECKING:
@@ -64,7 +56,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Change",
-    "Span",
     "Target",
     "all_targets",
     "discover",
@@ -91,44 +82,6 @@ _SKIP_DIRS = {
     "vendor",
     "third_party",
 }
-_DOCKER_LABEL = re.compile(
-    r"""org\.opencontainers\.image\.version\s*=\s*(?P<q>["']?)(?P<value>[^"'\s\\]+)(?P=q)"""
-)
-_NPM_DEPENDENCY_TABLES = (
-    "dependencies",
-    "devDependencies",
-    "peerDependencies",
-    "optionalDependencies",
-)
-_NPM_SINGLE_VERSION = re.compile(r"^[\^~=]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
-_DEPENDENCY_DEPTH = 2
-_CARGO_DEP_TABLE = re.compile(r"(^|\.)(dev-|build-)?dependencies$")
-_INLINE_VERSION = re.compile(r"""\bversion\s*=\s*(?P<q>["'])(?P<value>[^"']*)(?P=q)""")
-_INLINE_PATH = re.compile(r"\bpath\s*=")
-_LOCK_ENTRY = re.compile(
-    r'\[\[package\]\]\s*\nname = "(?P<name>[^"]+)"\s*\nversion = "(?P<value>[^"]+)"'
-)
-
-
-@dataclass(frozen=True)
-class Span:
-    """
-    One value to replace inside a file.
-
-    :param kind: ``version`` for a version, ``req`` for a dependency requirement
-        whose operator is kept, ``date`` for a release date.
-    :param start: First character of the value.
-    :param end: One past the last character.
-    """
-
-    kind: str
-    start: int
-    end: int
-
-
-def _no_spans(text: str) -> list[Span]:  # noqa: ARG001
-    """Locate nothing; the default for a generated file."""
-    return []
 
 
 @dataclass
@@ -148,7 +101,7 @@ class Target:
     kind: str
     standard: Standard
     commit: bool
-    locate: Callable[[str], list[Span]] = field(default=_no_spans, repr=False)
+    locate: Locator = field(default=locators.nothing, repr=False)
     generated: bool = False
 
     def current(self, text: str) -> str | None:
@@ -174,12 +127,11 @@ class Target:
         for span in sorted(
             self.locate(text), key=lambda item: item.start, reverse=True
         ):
-            if span.kind.startswith("add-"):
-                key = span.kind.removeprefix("add-")
-                value = values.get(key)
+            if span.insert:
+                value = values.get(span.kind)
                 if value is None:
                     continue
-                name = "date-released" if key == "date" else key
+                name = "date-released" if span.kind == "date" else span.kind
                 lead = "" if not text or text.endswith("\n") else "\n"
                 text = (
                     f'{text[: span.start]}{lead}{name}: "{value}"\n{text[span.end :]}'
@@ -216,189 +168,9 @@ class Change:
     written: bool
 
 
-def _spans(kind: str, *found: tuple[int, int] | None) -> list[Span]:
-    """Wrap raw spans, dropping the ones that were not found."""
-    return [Span(kind, span[0], span[1]) for span in found if span is not None]
-
-
-def _cargo_locate(text: str) -> list[Span]:
-    """Locate the package version and the versions of path dependencies."""
-    spans = _spans(
-        "version",
-        toml_span(text, ["package", "version"]),
-        toml_span(text, ["workspace", "package", "version"]),
-    )
-    for name, start, end in toml_table_spans(text):
-        parent, _, leaf = name.rpartition(".")
-        if _CARGO_DEP_TABLE.search(name):
-            offset = start
-            for line in text[start:end].splitlines(keepends=True):
-                match = _INLINE_VERSION.search(line)
-                if match and _INLINE_PATH.search(line):
-                    spans.append(
-                        Span(
-                            "req",
-                            offset + match.start("value"),
-                            offset + match.end("value"),
-                        )
-                    )
-                offset += len(line)
-        elif leaf and _CARGO_DEP_TABLE.search(parent):
-            body = text[start:end]
-            match = re.search(
-                r"""(?m)^\s*version\s*=\s*(["'])(?P<value>[^"']*)\1""", body
-            )
-            if match and re.search(r"(?m)^\s*path\s*=", body):
-                spans.append(
-                    Span(
-                        "req", start + match.start("value"), start + match.end("value")
-                    )
-                )
-    return spans
-
-
-def _lock_locate(names: set[str]) -> Callable[[str], list[Span]]:
-    """Build a locator for the lock entries of the workspace's own crates."""
-
-    def locate(text: str) -> list[Span]:
-        return [
-            Span("version", match.start("value"), match.end("value"))
-            for match in _LOCK_ENTRY.finditer(text)
-            if match["name"] in names
-        ]
-
-    return locate
-
-
-def _keyed_locate(path: Path, key: str) -> Callable[[str], list[Span]]:
-    """Build a locator for a dotted key in a TOML, JSON or YAML file."""
-    parts = key.split(".")
-    suffix = path.suffix.lower()
-    if suffix == ".toml":
-        return lambda text: _spans("version", toml_span(text, parts))
-    if suffix == ".json":
-        return lambda text: _spans("version", json_span(text, parts))
-    if suffix in (".yaml", ".yml", ".cff"):
-        return lambda text: _spans("version", yaml_span(text, parts))
-    raise ConfigError(
-        f"target {path.name}: `key` works for .toml, .json, .yaml and .yml files. "
-        "Use `pattern` for other files."
-    )
-
-
-def _pattern_locate(path: Path, pattern: str) -> Callable[[str], list[Span]]:
-    """Build a locator from a regular expression with a ``version`` group."""
-    try:
-        compiled = re.compile(pattern, re.MULTILINE)
-    except re.error as error:
-        raise ConfigError(f"target {path.name}: invalid pattern: {error}") from error
-    if "version" not in compiled.groupindex:
-        raise ConfigError(f"target {path.name}: pattern needs a (?P<version>...) group")
-    return lambda text: [
-        Span("version", match.start("version"), match.end("version"))
-        for match in compiled.finditer(text)
-    ]
-
-
-def _pyproject_locate(text: str) -> list[Span]:
-    """Locate a static ``[project] version``."""
-    return _spans("version", toml_span(text, ["project", "version"]))
-
-
-def _npm_locate(text: str) -> list[Span]:
-    """Locate the top-level ``version`` of a package.json file."""
-    return _spans("version", json_span(text, ["version"]))
-
-
-def _npm_workspace_locate(names: set[str]) -> Callable[[str], list[Span]]:
-    """
-    Build a locator for a package.json in a repository with several packages.
-
-    Besides the package's own version it finds dependencies on the other
-    packages of the repository that name a single version (``1.2.0``,
-    ``^1.2.0``, ``~1.2.0``), so they follow a release as Cargo path
-    dependencies do. ``workspace:`` and ``*`` ranges are left alone.
-
-    :param names: Names of the npm packages in the repository.
-    :return: The locator.
-    """
-
-    def locate(text: str) -> list[Span]:
-        spans = _npm_locate(text)
-        for path, (start, end) in json_spans(text).items():
-            if (
-                len(path) == _DEPENDENCY_DEPTH
-                and path[0] in _NPM_DEPENDENCY_TABLES
-                and path[1] in names
-                and _NPM_SINGLE_VERSION.match(text[start:end])
-            ):
-                spans.append(Span("req", start, end))
-        return spans
-
-    return locate
-
-
-def _tauri_locate(text: str) -> list[Span]:
-    """Locate the version of a Tauri config, in either schema."""
-    return _spans("version", json_span(text, ["version"])) or _spans(
-        "version", json_span(text, ["package", "version"])
-    )
-
-
-def _helm_locate(text: str) -> list[Span]:
-    """Locate the chart version and the application version."""
-    return _spans(
-        "version", yaml_span(text, ["version"]), yaml_span(text, ["appVersion"])
-    )
-
-
-def _citation_locate(text: str) -> list[Span]:
-    """Locate the version and the release date of a citation file."""
-    spans = _spans("version", yaml_span(text, ["version"])) + _spans(
-        "date", yaml_span(text, ["date-released"])
-    )
-    kinds = {span.kind for span in spans}
-    # A citation file may leave both keys to the release: they are added at the
-    # end, version first, so GitHub's citation names the latest release.
-    if "date" not in kinds:
-        spans.append(Span("add-date", len(text), len(text)))
-    if "version" not in kinds:
-        spans.append(Span("add-version", len(text), len(text)))
-    return spans
-
-
-def _docker_locate(text: str) -> list[Span]:
-    """Locate a literal OCI version label, skipping build argument references."""
-    return [
-        Span("version", match.start("value"), match.end("value"))
-        for match in _DOCKER_LABEL.finditer(text)
-        if not match["value"].startswith("$")
-    ]
-
-
-_NAMED: dict[str, tuple[str, Standard, Callable[[str], list[Span]]]] = {
-    "pyproject.toml": ("pyproject", "pep440", _pyproject_locate),
-    "Cargo.toml": ("cargo", "semver", _cargo_locate),
-    "package.json": ("npm", "semver", _npm_locate),
-    "tauri.conf.json": ("tauri", "semver", _tauri_locate),
-    "Chart.yaml": ("helm", "semver", _helm_locate),
-    "CITATION.cff": ("citation", "semver", _citation_locate),
-}
-
-
-def _is_dockerfile(name: str) -> bool:
-    """Tell whether a file name is a Dockerfile."""
-    return any(
-        name == base or name.startswith(f"{base}.") or name.endswith(f".{base}")
-        for base in ("Dockerfile", "Containerfile")
-    )
-
-
 def _by_name(path: Path) -> Target | None:
     """Build the target for a file recognised by its name."""
-    if _is_dockerfile(path.name):
-        return Target(path, "dockerfile", "semver", True, _docker_locate)
-    found = _NAMED.get(path.name)
+    found = locators.for_file(path)
     if found is None:
         return None
     kind, standard, locate = found
@@ -437,10 +209,10 @@ def _listed(config: Config, entry: TargetConfig) -> Target:
     path = (config.root / entry.path).resolve()
     if entry.pattern:
         target = Target(
-            path, "pattern", "semver", True, _pattern_locate(path, entry.pattern)
+            path, "pattern", "semver", True, locators.by_pattern(path, entry.pattern)
         )
     elif entry.key:
-        target = Target(path, "key", "semver", True, _keyed_locate(path, entry.key))
+        target = Target(path, "key", "semver", True, locators.by_key(path, entry.key))
     else:
         named = _by_name(path)
         if named is None:
@@ -467,7 +239,7 @@ def _candidates(config: Config, base: Path) -> list[Path]:
     for path in files:
         # Only files discovery recognises by name are worth resolving: a large
         # repository lists far more files than it has manifests.
-        if path.name not in _NAMED and not _is_dockerfile(path.name):
+        if not locators.is_known(path.name):
             continue
         try:
             relative = path.resolve().relative_to(resolved_base)
@@ -580,7 +352,7 @@ def _discovered(paths: list[Path], base: Path) -> list[Target]:
                 "cargo-lock",
                 "semver",
                 True,
-                _lock_locate(crate_names),
+                locators.cargo_lock(crate_names),
             )
             for folder in lock_dirs
         )
@@ -599,7 +371,7 @@ def _link_npm_packages(targets: list[Target]) -> None:
     if len(names) > 1:
         for target in targets:
             if target.kind == "npm":
-                target.locate = _npm_workspace_locate(names)
+                target.locate = locators.npm_workspace(names)
 
 
 def _npm_name(path: Path) -> str | None:
@@ -734,7 +506,7 @@ def _values(target: Target, resolved: Resolved) -> dict[str, str]:
     requirement = dataclasses.replace(resolved.version, local=None, post=None)
     values = {"version": rendered, "req": requirement.render(target.standard)}
     if resolved.type == "release":
-        day = git.build_time()
+        day = environment.build_time()
         values["date"] = day.strftime("%Y-%m-%d")
     return values
 
@@ -820,7 +592,7 @@ def _relative(path: Path, root: Path) -> str:
 def _same_but_for_spans(target: Target, head: str, work: str) -> bool:
     """Tell whether two versions of a file differ only inside located values."""
     head_spans = sorted(target.locate(head), key=lambda item: item.start)
-    if any(span.kind.startswith("add-") for span in head_spans):
+    if any(span.insert for span in head_spans):
         # Keys the stamp added to a citation file are the only allowed change.
         added = re.compile(r'(?m)^(?:version|date-released): "[^"\n]*"\n?')
         return added.sub("", work).rstrip("\n") == head.rstrip("\n")

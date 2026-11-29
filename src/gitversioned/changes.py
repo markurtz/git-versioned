@@ -44,10 +44,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast, get_args
 
+from gitversioned.commits import ChangeCommit
+from gitversioned.environment import build_time
 from gitversioned.errors import ConfigError
-from gitversioned.git import Commit, build_time
+from gitversioned.model import LevelName
 
 if TYPE_CHECKING:
     from gitversioned.config import Config
@@ -56,7 +58,7 @@ __all__ = ["Change", "change_commits", "read_changes", "write_change"]
 
 _FRONT_RE = re.compile(r"\A---[ \t]*\n(?P<front>.*?)\n---[ \t]*\n(?P<body>.*)\Z", re.S)
 _KEYS = ("type", "scope", "bump", "breaking", "package")
-_BUMPS = ("major", "minor", "patch", "none")
+_BUMPS = get_args(LevelName)
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,7 @@ class Change:
     type: str
     scope: str | None
     text: str
-    bump: str | None = None
+    bump: LevelName | None = None
     breaking: bool = False
     package: str | None = None
 
@@ -118,12 +120,13 @@ def _parse(path: Path, relative: str) -> Change:
     bump = data.get("bump") or None
     if bump is not None and bump not in _BUMPS:
         raise ConfigError(f"{relative}: bump must be one of {', '.join(_BUMPS)}.")
+    level = cast("LevelName | None", bump)
     return Change(
         path=relative,
         type=data["type"].lower(),
         scope=data.get("scope") or None,
         text=body,
-        bump=bump,
+        bump=level,
         breaking=data.get("breaking", "").lower() in ("true", "yes", "1"),
         package=data.get("package") or None,
     )
@@ -162,7 +165,7 @@ def read_changes(config: Config, package: str | None = None) -> list[Change]:
     return found
 
 
-def change_commits(config: Config, path_scope: str | None = None) -> list[Commit]:
+def change_commits(config: Config, path_scope: str | None = None) -> list[ChangeCommit]:
     """
     Turn change files into commit-like entries for the bump rules and changelog.
 
@@ -179,7 +182,9 @@ def change_commits(config: Config, path_scope: str | None = None) -> list[Commit
         None,
     )
     return [
-        Commit(sha="", subject=change.subject, level=change.bump, path=change.path)
+        ChangeCommit(
+            sha="", subject=change.subject, level=change.bump, path=change.path
+        )
         for change in read_changes(config, package)
     ]
 

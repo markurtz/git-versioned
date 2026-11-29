@@ -32,14 +32,14 @@ class TestRestCall:
     @pytest.mark.parametrize("api", ["file:///etc", "ftp://host/api", "host/api"])
     def test_rejects_other_schemes(self, tmp_path: Path, api: str) -> None:
         """An API address that is not http or https never reaches the network."""
-        forge = GitLab(tmp_path, name="gitlab", api=api, project="a/b", token="t")
+        forge = GitLab(tmp_path, api=api, project="a/b", token="t")
         with pytest.raises(EnvironmentProblemError, match="http or https"):
             forge.call("GET", "/projects")
 
     @pytest.mark.sanity
     def test_title(self, tmp_path: Path) -> None:
         """A forge names itself the way it is written in messages."""
-        assert GitLab(tmp_path, name="gitlab").title == "GitLab"
+        assert GitLab(tmp_path).title == "GitLab"
         assert GitHub(tmp_path).title == "GitHub"
 
     @pytest.mark.sanity

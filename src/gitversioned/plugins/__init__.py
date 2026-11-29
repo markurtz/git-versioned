@@ -28,7 +28,6 @@ from gitversioned.config import Config, load_config
 from gitversioned.editors import read_exact, write_exact
 from gitversioned.logging import configure_build_logging
 from gitversioned.model import Version
-from gitversioned.release import package_context
 from gitversioned.resolve import Resolved, resolve
 from gitversioned.targets import Change, python_module, render_version_module
 
@@ -68,7 +67,7 @@ def resolve_for_build(
     build_root = Path(root).resolve()
     config = load_config(build_root)
     package = build_package(config, build_root)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(config, tag_template=template, path_scope=scope)
     changes: list[Change] = []
     module = python_module(build_root / "pyproject.toml") if write else None

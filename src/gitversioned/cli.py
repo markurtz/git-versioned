@@ -40,7 +40,7 @@ from typing import Annotated, Any, cast, get_args
 
 import typer
 
-from gitversioned import __version__, git
+from gitversioned import __version__, environment, git
 from gitversioned.changes import write_change
 from gitversioned.checks import (
     Finding,
@@ -50,7 +50,7 @@ from gitversioned.checks import (
     check_title,
     worst_exit_code,
 )
-from gitversioned.commits import env_bump, level_text, next_version
+from gitversioned.commits import level_text, next_version
 from gitversioned.config import Config, load_config
 from gitversioned.errors import (
     ConfigError,
@@ -59,18 +59,17 @@ from gitversioned.errors import (
     NothingToReleaseError,
 )
 from gitversioned.logging import configure_logging
-from gitversioned.model import Level, Standard, Version
+from gitversioned.model import BuildType, Level, Standard, Version
 from gitversioned.release import (
     changelog_path,
     forge_release,
     open_release_pr,
-    package_context,
     plan_release,
     publish_release,
     tag_release,
     write_release,
 )
-from gitversioned.resolve import BuildType, Resolved, resolve
+from gitversioned.resolve import Resolved, resolve
 from gitversioned.scaffold import scaffold
 from gitversioned.targets import Change, stamp
 
@@ -194,7 +193,7 @@ def _next(
     config: Config, resolved: Resolved, bump: str | None, pre: str | None
 ) -> Version:
     """Compute the next release version for the ``version --next`` path."""
-    override = bump or env_bump()
+    override = bump or environment.bump_override()
     explicit = override if override and override not in _LEVELS else None
     return next_version(
         resolved.base,
@@ -313,7 +312,7 @@ def version_command(
     if dry_run and not write:
         raise ConfigError("--dry-run needs --write.")
     config = load_config(root)
-    template, scope = package_context(config, package)
+    template, scope = config.tag_and_scope(package)
     resolved = resolve(
         config,
         pin=version,
@@ -488,7 +487,7 @@ def check_command(
     elif commits is not None:
         findings = check_commits(config, commits)
     elif tag is not None:
-        template, _scope = package_context(config, package)
+        template, _scope = config.tag_and_scope(package)
         findings = check_tag(
             config, tag, template=template, changelog=changelog_path(config, package)
         )

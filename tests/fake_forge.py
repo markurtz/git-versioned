@@ -187,12 +187,15 @@ class FakeForge:
         if match is None:
             return 404, {"message": "not found"}
         project, rest = match["project"], match["rest"]
+        query = dict(urllib.parse.parse_qsl(url.query))
+        size = int(query.get("limit", 50))
+        first = (int(query.get("page", 1)) - 1) * size
         if rest == "pulls" and method == "GET":
-            return 200, [
-                item for item in self.pulls.values() if item["state"] == "open"
-            ]
+            found = [item for item in self.pulls.values() if item["state"] == "open"]
+            return 200, found[first : first + size]
         if rest == "labels" and method == "GET":
-            return 200, [{"id": i, "name": n} for n, i in self.labels.items()]
+            labels = [{"id": i, "name": n} for n, i in self.labels.items()]
+            return 200, labels[first : first + size]
         if rest == "labels" and method == "POST":
             self.labels[body["name"]] = len(self.labels) + 1
             return 201, {"id": self.labels[body["name"]], "name": body["name"]}

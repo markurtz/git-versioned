@@ -36,9 +36,11 @@ from typing import Literal
 
 from gitversioned.errors import ConfigError
 
-__all__ = ["Level", "PreKind", "Standard", "Version"]
+__all__ = ["BuildType", "Level", "LevelName", "PreKind", "Standard", "Version"]
 
+BuildType = Literal["release", "dev", "nightly"]
 Level = Literal["major", "minor", "patch"]
+LevelName = Literal["major", "minor", "patch", "none"]
 PreKind = Literal["alpha", "beta", "rc"]
 Standard = Literal["pep440", "semver"]
 
